@@ -2,6 +2,14 @@
 
 [运行说明](../apps/lullomi-web/README.md) · [后端交接](./16-后端接口交接.md) · [第二版原型](./UI原型/第二版/README.md) · [142 张图与验收对照](./18-Web原型与验收对照.md) · [验收用例](./11-测试与验收.md) · [部署](../deploy/README.md)
 
+## 2026-12-28 拆书上传和确认反馈（SD-27）
+
+Web 第 4 批，U16、U17，第二版 87、89、90、99。[拆书页](../apps/lullomi-web/src/features/library/Study.vue)在选择或拖放文件后显示文件名、上传与解析状态。预览和确认按钮显示正在执行的操作，提交完成后持续提示到[进度页](../apps/lullomi-web/src/features/library/StudyRun.vue)读到结果。文件上传失败可重选同一文件，任务已提交但记录读取失败时提示查看历次报告。W4 能力和接口不变，无需执行 SQL。
+
+Node 24.22.3 类型检查、生产构建、45 项 Vitest、Chrome [导航用例](../apps/lullomi-web/e2e/navigation.spec.ts) 87 项通过，新增 4 项各重复 3 次通过。使用模拟响应和合成样本检查 1369 章目录、窄屏拖放、慢响应、同键重试及减少动态效果。未连接实际后端或模型，未验真实设备和生产部署。详见[命令、实测范围及回退](../specs/changes/study-loading-feedback/spec.md)。
+
+**审核修订**　延迟首次进度响应时复现两条提示。合并加载分支后，新建、重开任务和读取失败后重试均只显示一条「正在读取拆书进度…」。Chrome 无障碍树只保留一个状态播报节点，未测试实际读屏语音。Node 24.22.3 类型检查、生产构建、45 项 Vitest 和 88 项 Chrome 导航用例通过，两项专项各复跑 3 次通过。使用模拟接口，未改动后端或数据库。见[审核修订记录](../specs/changes/study-loading-feedback/spec.md#2026-12-28-审核修订)。
+
 ## 2026-12-28 顶栏任务悬浮窗（SD-05）
 
 第 2 批，U07、P01，第二版 44、47。[顶栏任务按钮](../apps/lullomi-web/src/features/library/HeaderTasks.vue)在当前页展开运行摘要。点「更多」进入原作品任务列表。通知仍直接打开。见[变更说明与命令](../specs/changes/header-running-tasks/spec.md)。

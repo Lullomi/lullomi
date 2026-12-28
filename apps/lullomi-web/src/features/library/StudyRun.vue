@@ -5,6 +5,7 @@ import { api, list, taskLabels, useAction, message, type S } from '../../shared/
 import { useRoute } from 'vue-router'
 import { follow } from '../../shared/events'
 import { chapterProgress, labels } from './study'
+import StudyLoading from './StudyLoading.vue'
 import StudyReport from './StudyReport.vue'
 
 const props = defineProps<{ base: string; detail: S['StudyDetail']; entry: S['StudyRunInfo'] }>()
@@ -247,7 +248,9 @@ onBeforeUnmount(() => {
       @previous="previous"
     />
   </template>
-  <p v-else-if="!error" role="status">正在读取分析记录…</p>
+  <p v-else-if="!error" class="loading">
+    <StudyLoading role="status">正在读取拆书进度…</StudyLoading>
+  </p>
 </template>
 <style scoped>
 progress {

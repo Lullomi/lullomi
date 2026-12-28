@@ -106,6 +106,163 @@ test('创作资源下只有个人素材和拆书，切换布局保留输入和�
   await expect(local.locator('[aria-current]')).toHaveText('拆书')
 })
 
+async function dropStudy(page: Page, name: string) {
+  const dataTransfer = await page.evaluateHandle((filename) => {
+    const data = new DataTransfer()
+    data.items.add(new File(['# 第一章'], filename))
+    return data
+  }, name)
+  await page.locator('.drop').dispatchEvent('drop', { dataTransfer })
+}
+
+test('拆书上传期间阻止重复拖放，失败后可以重选同一文件并等待章节', async ({ page }) => {
+  const uploadUrl = '**/api/v1/studies?encoding=utf-8'
+  const file = { name: '样书.txt', mimeType: 'text/plain', buffer: Buffer.from('第一章 渡口\n灯亮了。') }
+  let uploads = 0
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/studies') uploads++
+  })
+  await page.goto('/study')
+  const input = page.locator('input[type=file]')
+  const failed = await holdResponse(page, uploadUrl, { status: 422, json: { message: '文件解析失败' } })
+  await input.setInputFiles(file)
+  await failed.requested
+  const uploading = button(page, '正在上传并解析…')
+  await expect(uploading).toBeDisabled()
+  await expect(uploading.locator('svg')).not.toHaveCSS('animation-name', 'none')
+  await expect(page.getByLabel('文本编码')).toBeDisabled()
+  await dropStudy(page, '另一份.md')
+  await expect(page.getByRole('heading', { name: file.name })).toBeVisible()
+  await failed.finish()
+  await expect(page.getByRole('alert')).toHaveText('文件解析失败')
+  await expect(button(page, '选择小说')).toBeEnabled()
+  await expect(input).toHaveValue('')
+  const detail = await holdResponse(page, studyUrl)
+  const retry = await holdResponse(page, uploadUrl, { json: { study_id: 'nav-study' } })
+  await input.setInputFiles(file)
+  await retry.finish()
+  await detail.requested
+  await expect(page.getByText('正在读取章节…')).toBeVisible()
+  await detail.finish()
+  await expect(page.getByRole('heading', { name: '确认分析范围' })).toBeVisible()
+  expect(uploads).toBe(2)
+})
+
+test('窄屏拖放拆书文档时显示文件名，减少动态效果时保留加载文字', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto('/study')
+  for (const ext of ['md', 'markdown', 'docx', 'pdf']) {
+    const name = '样书.' + ext
+    const upload = await holdResponse(page, '**/api/v1/studies?encoding=*', {
+      status: 422, json: { message: '文件解析失败' },
+    })
+    await dropStudy(page, name)
+    await upload.requested
+    await expect(page.getByRole('heading', { name })).toBeVisible()
+    const pending = button(page, '正在上传并解析…')
+    await expect(pending).toBeInViewport()
+    await expect(pending.locator('svg')).toHaveCSS('animation-name', 'none')
+    await upload.finish()
+    await expect(button(page, '选择小说')).toBeEnabled()
+  }
+})
+
+async function openStudyPreview(page: Page, count: number) {
+  const chapters = Array.from({ length: count }, (_, i) => ({
+    id: String(i), chapter_key: String(i), ordinal: i + 1, title: '第' + (i + 1) + '章',
+  }))
+  const profile = { id: 'model', model_name: '合成模型' }
+  await page.route(studyUrl, (r) => r.fulfill({ json: {
+    title: '长篇样书', version_id: 'v1', chapters, source_available: true,
+  } }))
+  await page.route('**/api/v1/connections', (r) => r.fulfill({ json: {
+    items: [{ name: '合成连接', endpoint: 'https://example.org/v1', profiles: [profile] }],
+  } }))
+  await withHistory(page)
+  await page.goto('/study/nav-study?view=setup')
+  const preview = await holdResponse(page, studyUrl + '/preview', { json: {
+    version_id: 'v1', preview_id: 'preview', keys: chapters.map((ch) => ch.chapter_key),
+    dims: { 世界观: '背景' }, source_characters: count * 2200, model_name: profile.model_name,
+    endpoint: 'https://example.org/v1',
+  } })
+  await button(page, '预览拆书范围').click()
+  await preview.requested
+  await expect(button(page, '正在准备预览…')).toBeDisabled()
+  await preview.finish()
+}
+
+async function expectStudyProgressLoading(page: Page) {
+  const main = page.getByRole('main')
+  await expect(main.getByText('正在读取分析记录…')).toHaveCount(0)
+  await expect(main.locator('[role="status"], [aria-live]')).toHaveCount(1)
+  await expect(main.getByRole('status')).toHaveText('正在读取拆书进度…')
+  await expect(main.getByRole('status')).toBeVisible()
+}
+
+test('拆书预览、确认和首次读取进度连续反馈，提交失败保留弹窗供重试', async ({ page }) => {
+  await openStudyPreview(page, 1369)
+  const dialog = page.getByRole('dialog', { name: '确认拆书' })
+  const startUrl = studyUrl + '/runs'
+  const failed = await holdResponse(page, startUrl, { status: 503, json: { message: '暂时无法提交' } })
+  await button(page, '确认并开始拆书').click()
+  const first = await failed.requested
+  await page.keyboard.press('Escape')
+  const submitting = dialog.getByRole('button', { name: '正在提交拆书任务…' })
+  await expect(submitting).toBeDisabled()
+  await expect(submitting).toBeInViewport()
+  await failed.finish()
+  await expect(dialog.getByRole('alert')).toHaveText('暂时无法提交')
+  const retry = await holdResponse(page, startUrl, { status: 202, json: { run_id: 'nav-run' } })
+  const rows = await holdResponse(page, runsUrl)
+  const progress = await holdResponse(page, studyUrl + '/runs/nav-run')
+  await button(page, '确认并开始拆书').click()
+  expect((await retry.requested).headers()['idempotency-key']).toBe(first.headers()['idempotency-key'])
+  await retry.finish()
+  await rows.requested
+  await expectStudyProgressLoading(page)
+  await rows.finish()
+  await progress.requested
+  await expectStudyProgressLoading(page)
+  await progress.finish()
+  await expect(page.getByRole('heading', { name: '拆书报告' })).toBeVisible()
+  await expect(page.getByText('正在读取拆书进度…')).toHaveCount(0)
+})
+
+test('重开拆书任务和读取失败后重试时只显示一条进度提示', async ({ page }) => {
+  await withHistory(page)
+  const url = studyUrl + '/runs/nav-run'
+  const failed = await holdResponse(page, url, { status: 503, json: { message: '暂时无法读取进度' } })
+  await page.goto('/study/nav-study?run=nav-run')
+  await failed.requested
+  await expectStudyProgressLoading(page)
+  await failed.finish()
+  await expect(page.getByRole('alert')).toContainText('暂时无法读取进度')
+  await expect(page.getByText('正在读取拆书进度…')).toHaveCount(0)
+  const retry = await holdResponse(page, url)
+  await button(page, '重新读取').click()
+  await retry.requested
+  await expectStudyProgressLoading(page)
+  await retry.finish()
+  await expect(page.getByRole('heading', { name: '拆书报告' })).toBeVisible()
+  await expect(page.getByText('正在读取拆书进度…')).toHaveCount(0)
+})
+
+test('拆书提交成功后读取记录失败，提示核对已提交的任务', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await openStudyPreview(page, 12)
+  const start = await holdResponse(page, studyUrl + '/runs', { status: 202, json: { run_id: 'nav-run' } })
+  const rows = await holdResponse(page, runsUrl, { status: 503, json: { message: '读取失败' } })
+  await button(page, '确认并开始拆书').click()
+  await start.requested
+  await expect(button(page, '正在提交拆书任务…')).toBeInViewport()
+  await start.finish()
+  await rows.finish()
+  await expect(page.getByRole('alert')).toContainText('拆书任务已提交')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByText('正在读取拆书进度…')).toHaveCount(0)
+})
+
 test('延迟拆书详情返回后仍停留在通知', async ({ page }) => {
   await withHistory(page)
   const detail = await holdResponse(page, studyUrl)
