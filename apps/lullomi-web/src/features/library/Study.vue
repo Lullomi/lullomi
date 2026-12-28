@@ -12,6 +12,7 @@ import { api, list, profiles, upload, useAction, message, type S } from '../../s
 import Manifest from './Manifest.vue'
 import Templates from './Templates.vue'
 import StudyHistory from './StudyHistory.vue'
+import StudyLoading from './StudyLoading.vue'
 import StudyRun from './StudyRun.vue'
 import { hints } from './study'
 import Cover from '../../shared/Cover.vue'
@@ -33,7 +34,10 @@ const items = ref<S['StudyInfo'][]>([]),
   detail = ref<S['StudyDetail']>(),
   runs = ref<S['StudyRunInfo'][]>([]),
   preview = ref<S['StudyPreview']>()
-const file = ref<HTMLInputElement>(),
+const fileInput = ref<HTMLInputElement>(),
+  uploadName = ref(''),
+  previewing = ref(false),
+  openingRun = ref(false),
   q = ref(''),
   info = ref(''),
   { error, busy, run } = useAction()
@@ -177,16 +181,16 @@ async function load() {
   ])
   if (!connection.value) model.value = models.value[0]?.id || ''
 }
-const loadingShelf = ref(!id)
-onMounted(() => {
+const initialLoading = ref(true)
+onMounted(async () => {
   if (!id) {
     list<S['StudyInfo']>('/studies')
       .then((rows) => (items.value = rows))
       .catch((e) => (error.value = message(e)))
-      .finally(() => (loadingShelf.value = false))
+      .finally(() => (initialLoading.value = false))
     return
   }
-  run(async () => {
+  await run(async () => {
     await load()
     if (!isCurrentPage()) return
     if (route.query.task) {
@@ -198,19 +202,25 @@ onMounted(() => {
       view.value = 'reading'
     } else if (runs.value.length && route.query.view !== 'setup') view.value = 'history'
   })
+  initialLoading.value = false
 })
-function choose(f?: File) {
+async function choose(f?: File) {
   if (!f || busy.value) return
-  run(async () => {
+  if (fileInput.value) fileInput.value.value = ''
+  uploadName.value = f.name
+  await run(async () => {
     const study = await upload<S['StudyUpload']>(
       '/studies?encoding=' + (/\.(md|markdown|txt)$/i.test(f.name) ? encoding.value : 'utf-8'),
       f,
     )
     if (await canRedirect()) await router.push('/study/' + study.study_id)
   })
+  uploadName.value = ''
 }
-function check() {
-  run(async () => {
+async function check() {
+  if (busy.value) return
+  previewing.value = true
+  await run(async () => {
     const result = await api<S['StudyPreview']>(base + '/preview', 'POST', {
       scope: scope.value,
       chapter_ids: scope.value === 'selected' ? selected.value : [],
@@ -223,6 +233,7 @@ function check() {
     preview.value = result
     key = crypto.randomUUID()
   })
+  previewing.value = false
 }
 function start() {
   run(async () => {
@@ -235,8 +246,15 @@ function start() {
     )
     if (!isCurrentPage()) return
     preview.value = undefined
-    runs.value = await list(base + '/runs')
-    if (await canRedirect()) openRun(result.run_id)
+    openingRun.value = true
+    try {
+      runs.value = await list(base + '/runs')
+      if (await canRedirect()) openRun(result.run_id)
+    } catch (e) {
+      throw Error('拆书任务已提交，请刷新后查看历次报告。' + message(e))
+    } finally {
+      openingRun.value = false
+    }
   })
 }
 function remove() {
@@ -293,10 +311,11 @@ function remove() {
           @drop.prevent="choose($event.dataTransfer?.files[0])"
         >
           <FileUp />
-          <h2>把小说拖到这里</h2>
-          <p>支持 TXT、Markdown、DOCX 和文字版 PDF</p>
+          <h2 :title="uploadName">{{ uploadName || '把小说拖到这里' }}</h2>
+          <p v-if="busy">文件较大时，解析章节可能需要一些时间。</p>
+          <p v-else>支持 TXT、Markdown、DOCX 和文字版 PDF</p>
           <label class="row"
-            >文本编码<select v-model="encoding">
+            >文本编码<select v-model="encoding" :disabled="busy">
               <option v-for="enc in ['utf-8', 'gb18030', 'big5', 'utf-16']" :value="enc" :key="enc">
                 {{ enc.toUpperCase() }}
               </option>
@@ -304,11 +323,15 @@ function remove() {
           ><input
             type="file"
             hidden
-            ref="file"
+            ref="fileInput"
             accept=".txt,.md,.markdown,.docx,.pdf"
-            @change="choose(file?.files?.[0])"
-          /><button class="primary" @click="file?.click()" :disabled="busy">选择小说</button
-          ><small>请使用有权分析的文本。先核对章节，确认前不调用模型。</small>
+            @change="choose(fileInput?.files?.[0])"
+          />
+          <button class="primary" @click="fileInput?.click()" :disabled="busy" :aria-busy="busy">
+            <StudyLoading v-if="busy">正在上传并解析…</StudyLoading>
+            <template v-else>选择小说</template>
+          </button>
+          <small>请使用有权分析的文本。先核对章节，确认前不调用模型。</small>
         </section>
         <section class="card stack">
           <header class="row between">
@@ -325,11 +348,14 @@ function remove() {
               <h3>{{ item.title }}</h3>
               <span class="row">查看章节与报告<ArrowRight /></span></div
           ></RouterLink>
-          <p v-if="loadingShelf">正在读取拆书记录…</p>
+          <p v-if="initialLoading">正在读取拆书记录…</p>
           <p v-else-if="!items.length && !busy">还没有拆书记录。上传的小说与书架作品分开保存。</p>
         </section>
       </div></template
     >
+    <p v-else-if="openingRun" class="loading">
+      <StudyLoading role="status">正在读取拆书进度…</StudyLoading>
+    </p>
     <template v-else-if="detail">
       <template v-if="view === 'reading' && current"
         ><StudyRun
@@ -440,14 +466,17 @@ function remove() {
             <button
               class="primary"
               @click="check"
+              :aria-busy="previewing"
               :disabled="busy || !detail.source_available || !model || !!prompt"
             >
-              <BookOpen />预览拆书范围
+              <StudyLoading v-if="previewing">正在准备预览…</StudyLoading>
+              <template v-else><BookOpen />预览拆书范围</template>
             </button>
           </aside>
         </div></template
       ></template
     >
+    <p v-else-if="initialLoading" class="loading"><StudyLoading>正在读取章节…</StudyLoading></p>
     <Manifest
       v-if="editing === 'manifest'"
       :base="base"
@@ -477,7 +506,10 @@ function remove() {
           所选章节将发送至 {{ preview.endpoint }} 的 {{ preview.model_name }}，费用按实际用量统计。
         </p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <button class="primary" :disabled="busy" @click="start">确认并开始拆书</button>
+        <button class="primary" :disabled="busy" :aria-busy="busy" @click="start">
+          <StudyLoading v-if="busy">正在提交拆书任务…</StudyLoading>
+          <template v-else>确认并开始拆书</template>
+        </button>
       </div></Modal
     >
   </main>
@@ -501,13 +533,24 @@ function remove() {
   background: #e5e9d888;
   text-align: center;
 }
-.drop svg {
+.drop > svg {
   width: 38px;
   height: 38px;
   color: var(--primary);
 }
 .drop h2 {
   font-size: 26px;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drop select {
+  width: auto;
+}
+.primary[aria-busy='true'] {
+  opacity: 1;
+  cursor: progress;
 }
 </style>
 <style scoped>
