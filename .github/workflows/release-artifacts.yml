@@ -1,0 +1,190 @@
+name: Deployment artifacts
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  native:
+    name: Native package (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux
+          - runner: macos-15
+            platform: macos
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - name: Check native launcher
+        run: |
+          sh -n lullomi.sh
+          sh deploy/test_lullomi.sh
+      - name: Build and inspect native package
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          set -eu
+          package_path="$(sh deploy/package_native.sh "$RELEASE_TAG" "$RUNNER_TEMP/release-assets")"
+          safe_tag="$(printf '%s' "$RELEASE_TAG" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/-/g')"
+          root="lullomi-$safe_tag"
+          extract_dir="$RUNNER_TEMP/native-package-check"
+          mkdir -p "$extract_dir"
+          tar -xzf "$package_path" -C "$extract_dir"
+          cd "$extract_dir/$root"
+          for file in lullomi.sh deploy/native.py deploy/config.conf.example \
+            apps/lullomi-server/uv.lock apps/lullomi-web/package-lock.json sql/01-lullomi-schema.sql; do
+            test -s "$file"
+          done
+          for private_path in .git config.conf deploy/.env var/native; do
+            if [ -e "$private_path" ]; then
+              echo "原生包意外包含私有配置：$private_path" >&2
+              exit 1
+            fi
+          done
+          ./lullomi.sh --help > "$RUNNER_TEMP/native-help.txt"
+          grep -F '用法：./lullomi.sh start|stop|restart|update' "$RUNNER_TEMP/native-help.txt"
+          sh deploy/test_lullomi.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: native-${{ matrix.platform }}
+          path: ${{ runner.temp }}/release-assets/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  docker:
+    name: Docker images (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+          - platform: linux/arm64
+            arch: arm64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+        if: matrix.arch == 'arm64'
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build, load, and verify Docker images
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          ARCH: ${{ matrix.arch }}
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: |
+          set -eu
+          safe_tag="$(printf '%s' "$RELEASE_TAG" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/-/g')"
+          mkdir -p "$RUNNER_TEMP/release-assets"
+          for target in runtime site; do
+            if [ "$target" = runtime ]; then
+              image_name=lullomi-server
+            else
+              image_name=lullomi-site
+            fi
+            image_tag="$image_name:$safe_tag"
+            image_tar="$RUNNER_TEMP/release-assets/$image_name-$safe_tag-linux-$ARCH.tar"
+            docker buildx build \
+              --file deploy/Dockerfile \
+              --platform "$PLATFORM" \
+              --target "$target" \
+              --tag "$image_tag" \
+              --output "type=docker,dest=$image_tar" \
+              .
+            gzip -n -1 "$image_tar"
+            docker load --input "$image_tar.gz"
+            actual_platform="$(docker image inspect "$image_tag" --format '{{.Os}}/{{.Architecture}}')"
+            test "$actual_platform" = "$PLATFORM"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: docker-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-assets/*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release-assets:
+    name: Attach assets to Release
+    if: github.event_name == 'release' && github.event.action == 'published'
+    needs: [native, docker]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: native-*
+          path: release-assets
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: docker-*
+          path: release-assets
+          merge-multiple: true
+      - name: Upload verified assets without replacing existing files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          safe_tag="$(printf '%s' "$RELEASE_TAG" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/-/g')"
+          assets=release-assets
+          existing_assets="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets)"
+          upload_files=()
+          for file in \
+            "lullomi-$safe_tag-native-linux.tar.gz" \
+            "lullomi-$safe_tag-native-macos.tar.gz" \
+            "lullomi-server-$safe_tag-linux-amd64.tar.gz" \
+            "lullomi-site-$safe_tag-linux-amd64.tar.gz" \
+            "lullomi-server-$safe_tag-linux-arm64.tar.gz" \
+            "lullomi-site-$safe_tag-linux-arm64.tar.gz"; do
+            test -s "$assets/$file"
+            state="$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .state' <<< "$existing_assets")"
+            if [ -z "$state" ]; then
+              upload_files+=("$assets/$file")
+              continue
+            fi
+            if [ "$state" != uploaded ]; then
+              printf 'Release 资产未上传完成，停止补传：%s (%s)\n' "$file" "$state" >&2
+              exit 1
+            fi
+            if ! gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$file" --output - | cmp -s "$assets/$file" -; then
+              printf 'Release 资产下载失败或内容不一致，停止补传：%s\n' "$file" >&2
+              exit 1
+            fi
+            printf '已核对并保留相同的 Release 资产：%s\n' "$file"
+          done
+          if [ "${#upload_files[@]}" -gt 0 ]; then
+            gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${upload_files[@]}"
+          else
+            echo '六个 Release 资产均已逐字节核对，未替换任何文件。'
+          fi
