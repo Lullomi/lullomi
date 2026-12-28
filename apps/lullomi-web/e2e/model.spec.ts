@@ -3,6 +3,7 @@ import {createServer} from 'node:http'
 import {start,source,button,newBook,original,finalize} from './fixture'
 // Only the model protocol is simulated. The browser, API, database and worker are independent processes.
 const calls:string[]=[]
+let author: Awaited<ReturnType<typeof start>>
 let options: { model: string; max_tokens?: number; reasoning_effort?: string }
 let waitForReading:Promise<void>|undefined
 let rejectContinuity=false
@@ -125,7 +126,7 @@ const server=createServer(async(req,res)=>{
 test.beforeAll(async()=>{await new Promise<void>((resolve,reject)=>server.once('error',reject).listen(18646,'127.0.0.1',resolve))})
 test.afterAll(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()))})
 test.beforeEach(async({page:p})=>{
- calls.length=0;await start(p);await p.goto('/models');await p.getByLabel('显示名称').fill('本机验证');await p.getByLabel('服务地址').fill('http://127.0.0.1:18646/v1');await p.getByLabel('模型名称').fill('local');await button(p,'保存连接').click();await button(p,'测试连接').click();await expect(p.getByText('模型连接测试通过')).toBeVisible();expect(calls).toEqual(['请回复 OK'])
+ calls.length=0;author=await start(p);await p.goto('/models');await p.getByLabel('显示名称').fill('本机验证');await p.getByLabel('服务地址').fill('http://127.0.0.1:18646/v1');await p.getByLabel('模型名称').fill('local');await button(p,'保存连接').click();await button(p,'测试连接').click();await expect(p.getByText('模型连接测试通过')).toBeVisible();expect(calls).toEqual(['请回复 OK'])
 })
 async function generate(p:Page,n:number){await button(p,'预览输入').click();await p.getByRole('button',{name:'生成第 '+n+' 章候选稿'}).click();await expect(p.getByText(/待审核/).first()).toBeVisible({timeout:10000})}
 for(const old of [false,true])test((old?'旧稿':'新书')+'主笔，拒绝、采纳、手写和审稿定稿',async({page:p})=>{
@@ -205,7 +206,7 @@ test('问这本书 · 另一标签换版后旧确认不会外发，重新预览�
 
 test('问这本书只查截止章内定稿，有证据才能摘记',async({page:p})=>{
  await original(p);await finalize(p);await button(p,'允许本书使用外部模型').click();await expect(button(p,'预览输入')).toBeVisible();await p.getByText('作品概览与资料').click();await button(p,'问这本书').click();await p.getByLabel('我的问题').fill('白帆');await p.getByLabel('截止章节').selectOption({index:0});await button(p,'预览提问范围').click();await button(p,'确认查询').click();await expect(p.getByText('暂时无法确认')).toBeVisible();expect(calls).toHaveLength(1)
- await p.getByLabel('截止章节').selectOption({index:2});await p.getByLabel('回答方式').selectOption({index:1});await button(p,'预览提问范围').click();await button(p,'确认提问').click();await expect(p.getByText('船已到港')).toBeVisible({timeout:12000});await button(p,'查看原文').click();await expect(p.locator('mark')).toHaveText('白帆靠岸。');await button(p,'关闭').click();await button(p,'保存为手记').click();await expect(p.getByText('已保存到创作资源')).toBeVisible();await p.getByRole('link',{name:'任务',exact:true}).click();await button(p,'任务详情').first().click();await expect(p.getByText(/已记录 .* 条事件/)).toBeVisible();await p.getByRole('link',{name:'通知',exact:true}).click();await button(p,'标为已读').first().click();await expect(p.getByText('已读',{exact:true})).toBeVisible();await p.reload();await expect(p.getByText('已读',{exact:true})).toBeVisible();await p.getByText('查看来源').first().click();await expect(p.getByLabel('我的问题')).toHaveValue('白帆');await expect(p.getByText('船已到港')).toBeVisible();expect(calls).toHaveLength(2)
+ await p.getByLabel('截止章节').selectOption({index:2});await p.getByLabel('回答方式').selectOption({index:1});await button(p,'预览提问范围').click();await button(p,'确认提问').click();await expect(p.getByText('船已到港')).toBeVisible({timeout:12000});await button(p,'查看原文').click();await expect(p.locator('mark')).toHaveText('白帆靠岸。');await button(p,'关闭').click();await button(p,'保存为手记').click();await expect(p.getByText('已保存到创作资源')).toBeVisible();await button(p,'任务').click();await p.getByRole('region',{name:'正在执行的任务'}).getByRole('link',{name:'更多'}).click();await button(p,'任务详情').first().click();await expect(p.getByText(/已记录 .* 条事件/)).toBeVisible();await p.getByRole('link',{name:'通知',exact:true}).click();await button(p,'标为已读').first().click();await expect(p.getByText('已读',{exact:true})).toBeVisible();await p.reload();await expect(p.getByText('已读',{exact:true})).toBeVisible();await p.getByText('查看来源').first().click();await expect(p.getByLabel('我的问题')).toHaveValue('白帆');await expect(p.getByText('船已到港')).toBeVisible();expect(calls).toHaveLength(2)
 })
 test('重新分章后选自定义模板，报告摘编文风并按书批准和撤销',async({page:p})=>{
  await newBook(p);await p.goto('/study');await p.locator('input[type=file]').setInputFiles(source);await button(p,'重新分章').click();const dialog=p.getByRole('dialog');await dialog.getByLabel('拆分行号').fill('3');await button(p,'在此分章').click();await dialog.getByLabel('章节名称').fill('风向');await button(p,'保存新目录').click();await expect(p.getByText('核对分章 · 共 3 章')).toBeVisible()
@@ -735,6 +736,48 @@ test('策划对话预览提交丢失回执后直发只取回原任务', async ({
   expect((await (await p.request.get('/api/v1/projects')).json()).items).toHaveLength(0)
 })
 
+test('任务悬浮窗 401 后手动核对已提交的策划和建书，各执行一次', async ({ page: p }) => {
+  const attempts = new Map<string, string[]>()
+  for (const path of ['me/book-discussions', 'projects']) {
+    const keys: string[] = []
+    attempts.set(path, keys)
+    await p.route('**/api/v1/' + path, async (route) => {
+      if (route.request().method() !== 'POST') return route.continue()
+      keys.push(route.request().headers()['idempotency-key'])
+      if (keys.length > 1) return route.continue()
+      expect((await route.fetch()).ok()).toBe(true)
+      await route.abort()
+    })
+  }
+  async function retry(path: string, name: string) {
+    const keys = attempts.get(path)!
+    await button(p, name).click()
+    await expect(p.getByRole('alert')).toContainText('结果不明')
+    await p.context().clearCookies()
+    await button(p, '任务').click()
+    await p.getByLabel('用户名或邮箱').fill(author.username)
+    await p.getByLabel('密码', { exact: true }).fill(author.password)
+    await button(p, '登录').click()
+    await expect(button(p, name)).toBeEnabled()
+    expect(keys).toHaveLength(1)
+    await button(p, name).click()
+    await expect.poll(() => keys.length).toBe(2)
+    expect(!!keys[0] && keys[0] === keys[1]).toBe(true)
+  }
+  await p.goto('/new?mode=dialogue')
+  await p.getByLabel('本轮问题').fill('星光下的海岛')
+  await retry('me/book-discussions', '发送')
+  await expect(button(p, '核对作品信息')).toBeVisible({ timeout: 12000 })
+  expect(calls).toHaveLength(2) // 连接测试和策划各一次
+  await p.goto('/new')
+  await p.getByLabel('书名', { exact: true }).fill('归航')
+  await retry('projects', '保存并退出')
+  await expect(p).toHaveURL('/')
+  await expect(p.getByRole('link', { name: '打开归航' })).toHaveCount(1)
+  expect((await (await p.request.get('/api/v1/projects')).json()).items).toHaveLength(1)
+  expect(calls).toHaveLength(2)
+})
+
 test('策划对话首次读取进度失败可刷新原任务，不再次发送', async ({ page: p }) => {
   await p.goto('/new')
   await p.getByLabel('书名', { exact: true }).fill('海鸟')
@@ -1059,7 +1102,13 @@ test('生成中可读片段，排队可暂停恢复，外发未决禁止继续�
     }
     await submit(queued, '潮汐')
     await expect(queued.getByText(/等待执行/)).toBeVisible()
-    await queued.goto('/tasks')
+    await queued.goto('/')
+    await button(queued, '任务').click()
+    const running = queued.getByRole('region', { name: '正在执行的任务' })
+    await expect(running.getByRole('listitem')).toHaveCount(2)
+    await expect(running.getByRole('listitem')).toHaveText([/单章写作.*雾港/, /单章写作.*雾港/])
+    await running.getByRole('link', { name: '更多' }).click()
+    await expect(queued).toHaveURL('/tasks')
     await expect(async () => {
       await button(queued, '刷新').click()
       await expect(queued.getByText(/站点的执行位已满/)).toBeVisible({ timeout: 500 })

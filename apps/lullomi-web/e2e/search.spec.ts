@@ -378,7 +378,7 @@ test('顶栏展开后才输入，回车和按钮各检索一次，不把词带�
   await p.getByLabel('导航布局').selectOption('mixed')
   for (const width of [1890, 1081, 1024, 821]) {
     await p.setViewportSize({ width, height: 840 })
-    const task = p.getByRole('link', { name: '任务', exact: true })
+    const task = button(p, '任务')
     const taskBefore = await task.boundingBox()
     const iconBefore = await trigger.locator('svg').boundingBox()
     await trigger.click()

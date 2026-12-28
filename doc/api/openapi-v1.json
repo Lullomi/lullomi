@@ -5541,6 +5541,51 @@
         ]
       }
     },
+    "/api/v1/me/running-tasks": {
+      "get": {
+        "operationId": "domains_tasks_running_tasks",
+        "summary": "Running Tasks",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "expected_author_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Expected Author Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunningTasks"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/me/notifications": {
       "get": {
         "operationId": "domains_tasks_notifications",
@@ -28523,6 +28568,50 @@
         "required": [
           "items",
           "next_cursor"
+        ]
+      },
+      "RunningTask": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "source_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chapter_title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "source_title",
+          "chapter_title"
+        ]
+      },
+      "RunningTasks": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RunningTask"
+            }
+          }
+        },
+        "required": [
+          "items"
         ]
       },
       "NotificationInfo": {

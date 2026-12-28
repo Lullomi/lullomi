@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLockedDraft } from '../../shared/session'
 import { computed, ref, onMounted, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import {
@@ -70,7 +71,7 @@ function chooseTemplate(role: S['RoleTemplate']) {
   name.value = role.title
   text.value = role.prompt
   sourceKeys.value = [...role.context_sources] as Source[]
-  original = signature.value
+  original.value = signature.value
 }
 function showTeam(id: string) {
   editing.value = false
@@ -315,11 +316,15 @@ const signature = computed(() =>
     granted.value,
   ]),
 )
-let original = ''
+const original = ref('')
+const dirty = () => editing.value && original.value !== signature.value
+const restoreDraft = useLockedDraft('agent', dirty, {
+  original, editing, base, name, text, project, profile, skillIds, sourceKeys, granted, presetKey,
+})
 function allowLeave() {
   return (
     !busy.value &&
-    (!editing.value || original === signature.value || confirm('放弃未保存的智能体修改？'))
+    (!dirty() || confirm('放弃未保存的智能体修改？'))
   )
 }
 onBeforeRouteLeave(allowLeave)
@@ -335,7 +340,7 @@ function edit(row?: Version) {
   sourceKeys.value = [...(row?.definition.context_sources ?? allSources)]
   granted.value = [...(row?.definition.tools || [])]
   editing.value = true
-  original = signature.value
+  original.value = signature.value
   note.value = error.value = ''
 }
 function clearSelection() {
@@ -393,7 +398,16 @@ async function refresh(id?: string, retry = true): Promise<void> {
 }
 onMounted(() => {
   void loadRoles()
-  void run(() => refresh())
+  void run(async () => {
+    await refresh()
+    if (restoreDraft() && base.value && detail.value?.versions[0]?.id !== base.value) {
+      const row = catalog.value.find((entry) => entry.id === base.value)
+      if (row) {
+        await open(row.definition_id)
+        editing.value = true
+      }
+    }
+  })
 })
 let saveSignature = '',
   saveKey = ''

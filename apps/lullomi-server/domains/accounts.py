@@ -256,6 +256,9 @@ def sign_in(request, data: Login):
     with actor(a.id):
         login(request, a)
         request.session.set_expiry(0 if data.shared or not data.remember else None)
+        # 换账号时 Django 已清空旧会话。设备登记不能等到响应中间件才分配新标识。
+        if request.session.session_key is None:
+            request.session.create()
         ref = digest(request.session.session_key)
         m.DeviceSession.objects.update_or_create(
             owner_id=a.id,

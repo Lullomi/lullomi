@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLockedDraft } from '../../shared/session'
 import { computed, ref } from 'vue'
 import { ChartNoAxesColumn, PenLine, Plug, Plus, ShieldCheck, Trash2 } from '@lucide/vue'
 import { api, message, modelTitle, useAction, type S } from '../../shared/http'
@@ -72,14 +73,42 @@ function saveSettings() {
     }
   })
 }
+const connectionDirty = computed(() => !!(editing.value
+  ? endpoint.value !== props.row.endpoint || protocol.value !== props.row.protocol || secret.value
+  : modelName.value || changed(adding.value) || inputPrice.value || outputPrice.value || currency.value))
+const profileDirty = computed(() => !!selected.value && changed(draft.value, selected.value.settings))
+const dirty = computed(() => connectionDirty.value || profileDirty.value)
+const restoreDraft = useLockedDraft(() => 'connection:' + props.row.id + ':' + props.row.lock_version, () => connectionDirty.value, {
+  editing, endpoint, protocol, modelName, adding, pricing, inputPrice, outputPrice, currency,
+})
+// 只保存模型标识和选项。恢复时从已重新读取的连接中选取模型，不能复用旧连接对象。
+const profileEdit = computed({
+  get: () => ({
+    connectionVersion: props.row.lock_version,
+    endpointVersion: props.row.endpoint_version,
+    id: selected.value?.id,
+    version: selected.value?.lock_version,
+    settings: draft.value,
+  }),
+  set: (edit) => {
+    const profile = props.row.profiles.find((item) => item.id === edit.id)
+    if (!profile || !authorized.value || props.row.lock_version !== edit.connectionVersion ||
+      props.row.endpoint_version !== edit.endpointVersion || profile.lock_version !== edit.version) {
+      notice.value = '连接、授权或模型已变化，未恢复旧的模型配置。请核对当前版本。'
+      return
+    }
+    openSettings(profile)
+    draft.value = edit.settings
+  },
+})
+const restoreProfile = useLockedDraft('profile:' + props.row.id, () => profileDirty.value, { profileEdit })
+restoreDraft()
+restoreProfile()
 function allowLeave() {
   if (modelBusy.value || busy.value || (selected.value && !canClose())) return false
-  const dirty = editing.value
-    ? endpoint.value !== props.row.endpoint || protocol.value !== props.row.protocol || secret.value
-    : modelName.value || changed(adding.value) || inputPrice.value || outputPrice.value || currency.value
-  return !dirty || confirm('模型连接有未保存的修改，确定离开吗？')
+  return !connectionDirty.value || confirm('模型连接有未保存的修改，确定离开吗？')
 }
-defineExpose({ allowLeave })
+defineExpose({ allowLeave, dirty })
 const price = (value: string) => value.replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '')
 function edit(value: boolean) {
   if (value && !allowLeave()) return

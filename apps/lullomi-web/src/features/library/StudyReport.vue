@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLockedDraft } from '../../shared/session'
 import { computed, ref, shallowRef, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useRoute, useRouter } from 'vue-router'
@@ -181,6 +182,10 @@ const dirty = computed(
       (title.value && title.value !== dimension.value)
     ),
 )
+const restoreDraft = useLockedDraft(
+  () => ['excerpt', props.entry.id, props.report.generation, current.value?.id].join(':'),
+  () => dirty.value, { title, method, thought, tags },
+)
 function allowLeave() {
   return !saving.value && (!dirty.value || confirm('切换后将清空未保存的摘编，继续吗？'))
 }
@@ -197,6 +202,7 @@ onMounted(() => {
     dimension.value = name
     positions.value.set(name, Math.max(0, Number(route.query.position || 0)))
   }
+  restoreDraft()
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 onBeforeRouteLeave(allowLeave)

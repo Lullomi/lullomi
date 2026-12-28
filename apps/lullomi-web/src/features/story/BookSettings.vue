@@ -3,7 +3,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { Check, ChevronRight, ShieldCheck, BookOpen } from '@lucide/vue'
 import { api, profiles, project, useAction, type S } from '../../shared/http'
-import { session } from '../../shared/session'
+import { session, useLockedDraft } from '../../shared/session'
 import { languages, serialStates, coverData } from '../books/identity'
 import CoverPicker from '../books/CoverPicker.vue'
 import Automatic from '../ai/Automatic.vue'
@@ -63,6 +63,10 @@ const changes = computed(() => {
   return fields
 })
 const dirty = computed(() => !!Object.keys(changes.value).length)
+const restoreDraft = useLockedDraft(() => 'settings:' + props.book.lock_version, () => dirty.value, {
+  title, genre, synopsis, status, language, target, cover, writer, review, allowed, tab,
+})
+restoreDraft()
 const mayLeave = () => !dirty.value || confirm('作品设置还未保存，确定放弃修改？')
 onBeforeRouteLeave(mayLeave)
 onBeforeRouteUpdate((to) => to.query.tab === 'settings' || mayLeave())

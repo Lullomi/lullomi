@@ -2,7 +2,7 @@
 
 [设计目录](./README.md) · REST 与 SSE 契约及实现说明 · [数据库详细设计](./03-数据库详细设计.md) · [后端交付要求](./14-后端交付与验收清单.md)
 
-当前服务端以[OpenAPI 快照](./api/openapi-v1.json)和[接口交接](./16-后端接口交接.md)为准。236 条路径、289 个操作均有成功响应定义，JSON 响应声明顶层字段或分支类型。可扩展的流程定义、任务上下文、提案和用户自定义属性仍有动态字段。第 7 节规定每批后端如何核验契约，实测范围见[验证记录](./15-后端实现与验证记录.md)。
+当前服务端以[OpenAPI 快照](./api/openapi-v1.json)和[接口交接](./16-后端接口交接.md)为准。237 条路径、290 个操作均有成功响应定义，JSON 响应声明顶层字段或分支类型。可扩展的流程定义、任务上下文、提案和用户自定义属性仍有动态字段。第 7 节规定每批后端如何核验契约，实测范围见[验证记录](./15-后端实现与验证记录.md)。
 
 ## Web 联调契约
 
@@ -12,7 +12,7 @@
 | --- | --- |
 | 验证与找回 | GET /auth/options 的 registration_mode、verify_email、mail_reset 独立生效。注册按响应 verify_email 决定是否验证。POST /auth/recovery 传 email，purpose 选 verify_email 或 reset_password，仅对符合条件的邮箱发送对应类型。旧请求省略用途时按验证状态选择。返回统一的 ok，不代表已经投递。邮件码有效期为 30 分钟，同类重发会替换前一枚 |
 | 密码重置 | POST /auth/verify 传 token。POST /auth/reset 传 token 和 password，邮件方式指定 method=email，恢复码方式指定 method=code 和 username。错误方式、用户名不符、已用或过期的码返回 422，事务回滚。旧客户端可省略 method 和 username。重置成功后撤销设备会话和未使用的账号恢复凭据 |
-| 账号和资料 | 登录可用用户名或邮箱，共享设备使用浏览器会话。GET B/worlds 读取世界，GET /resources 可传 project_id 限定有效授权。作品和个人导出使用独立请求类型 |
+| 账号和资料 | 登录可用用户名或邮箱，共享设备使用浏览器会话。同一浏览器切换作者时，先建立新会话再登记设备。登录返回的作者 id 与 GET /me 一致后才能恢复该作者的输入。GET B/worlds 读取世界，GET /resources 可传 project_id 限定有效授权。作品和个人导出使用独立请求类型 |
 | 建书与封面 | POST /projects 可带 language（默认 zh-Hans，也可选 zh-Hant、en、ja、ko）和 cover_base64。后者为纯 Base64，不含 data URL 前缀。支持静态 JPG、PNG、WebP，最多 1200 万像素，文件上限取 5 MiB 和站点单文件限制中的较小值，同时受账号容量限制。服务端重新编码为最长边不超过 1440 像素的 JPEG。无效图片返回 422，解码或转码后超限返回 413。同键同参重放不重复创建作品和附件 |
 | 作品资料 | GET P 返回设置及 lock_version。PATCH P 只传变更项，可带双引号包裹的 If-Match 锁版本，过期返回 412 version_conflict。title 为非空书名，genre、synopsis、cover_base64 可传 null 清除。status 取 active、paused、completed。language 沿用建书范围，仅标记作品。word_target 取 1～9007199254740991 的整数，沿用总字数目标，null 清除 |
 | 模型和隐私 | PATCH P 的 writer_model_id、review_model_id 分别预选手动主笔与单章审稿模型。仅接受本人已授权模型 UUID，传 null 解除绑定。临时改选不改默认值，工作流和自动辅助独立配置。PATCH /me/preferences 的 external_allowed 关闭时阻止外发，保留作品自身的 external_allowed。重新开启前核对已有授权 |
@@ -33,6 +33,7 @@
 | 整站备份 | POST /admin/backups 使用 Idempotency-Key 提交手动备份，未配置独立目录返回 503 backup_not_configured。GET /admin/backups 分页读取 created_at、verified_at 和 entries。首项 status 为 queued、failed 或 verified。仅 verified 且有校验时间时显示恢复点预览，automatic 区分自动和手动，files 为附件数。恢复由部署者离线执行 |
 | 记忆与人物 | GET B/facts 可传 status 和 source_revision_id，batch_allowed 标明可批量审核的候选。POST B/facts/batch-decisions 必须带 X-CSRFToken 和 Idempotency-Key，缺幂等键返回 422 missing_idempotency_key。请求体传 status（accepted 或 rejected）和 1～100 个含 fact_id、lock_version 的 items，重复 ID 返回 422，版本或策略失效返回 409，失败整批回滚。同键同内容返回原结果。单条决定也可传 lock_version。GET B/entities/{entity_id}/knowledge 查询有效认知 |
 | 交接和连载 | GET C/handoffs 和 GET B/releases 分页读取历史。交接保存可带 revision_id 与 lock_version，首次创建传 0，决定可带 lock_version。队列 finalized_ids 标明当前定稿范围 |
+| 顶栏运行摘要 | GET /me/running-tasks 必传查询参数 expected_author_id（当前工作区的作者 UUID）。未登录返回 401，缺失或格式错误返回 422。参数只用于一致性检查，与会话作者不符时在查询前返回 409 session_changed，不返回标题。按当前会话过滤本人的 running 根任务，核对作品、分支、卷章和章头，或拆书资料及分析记录，排除仅作历史保留的个人策划。按更新时间降序、ID 升序一次返回 items，每项仅含 id、kind、source_title（作品名或拆书资料名）、chapter_title。无对应标题时为 null。无任务返回空数组。重复读取不改变任务、通知或事件，不调用模型 |
 | 任务通知 | POST /me/notifications/{notification_id}/read 保留首次已读时间。GET T/answer 回看原问题、截止章、人物视角与证据，仍须通过归属及版本检查，不触发模型 |
 
 ## v1 实现说明
@@ -344,6 +345,7 @@ SSE 事件按任务单调编号。事件类型包括 queued、started、node_sta
 | --- | --- | --- |
 | 401 | session_expired | 锁定身份相关操作，保留未同步修改，原账号重新登录 |
 | 403 / 404 | action_forbidden / not_found | 已授权对象缺少操作权用 403。无权得知对象存在时统一 404 |
+| 409 | session_changed | 清空顶栏摘要，停止刷新并锁定当前工作区，重新登录后核对作者 |
 | 409 | stale_candidate / invalid_transition | 原选区已变化或流程已前进，重取当前结果并对比 |
 | 412 | draft_changed | 旧 ETag 写入失败，保留本机副本，拉取远端稿后由作者合并 |
 | 422 | invalid_scope / missing_input | 多章正文请求、缺乏必填输入、无上限修订均不能排队 |

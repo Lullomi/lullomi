@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { Sparkles, Plus, History, Share2, Trash2 } from '@lucide/vue'
 import { api, useAction, type S, type Book } from '../../shared/http'
+import { useLockedDraft } from '../../shared/session'
 import { newest, filesOf, type Recipe } from './packages'
 import SkillTest from './SkillTest.vue'
 const props = defineProps<{
@@ -58,6 +59,14 @@ watch(
   () => select(props.rows.find((r) => r.id === props.selected) || heads.value[0]),
   { immediate: true },
 )
+const versionId = computed({
+  get: () => current.value?.id,
+  set: (id) => { current.value = props.rows.find(row => row.id === id) },
+})
+const restoreDraft = useLockedDraft('skill', () => dirty.value, {
+  versionId, title, text, description, scope, files, tab, baseline,
+})
+restoreDraft()
 function save() {
   run(async () => {
     if (!text.value.trim() || !title.value) throw Error('请填写名称和技能正文。')

@@ -7,12 +7,12 @@ import Trace from '../ai/Trace.vue'
 import {useTask} from '../story/useTask'
 import RetryReview from '../ai/RetryReview.vue'
 import {checkRetry,reviewRetry,type RetrySnapshot} from '../ai/retry'
+import {taskKind as kind} from './taskKind'
 const retry=ref<RetrySnapshot>()
 const props=defineProps<{book?:Book,books:Book[]}>()
 const route=useRoute(),notifying=computed(()=>route.query.notice==='1')
 const {busy,error,run}=useAction(),tasks=ref<S['TaskInfo'][]>([]),notices=ref<S['NotificationInfo'][]>([]),filter=ref('all')
 const path=props.book?branch(props.book):''
-const kinds:Record<string,string>={write:'单章写作',inline:'续写',review:'审稿',analyze_history:'旧稿分析',analysis:'旧稿分析',book_discussion:'新书策划对话',planning:'策划提案',extract:'提取记忆',study:'拆书',question:'问这本书',debug:'节点调试'}
 const labels:Record<string,string>={pause:'暂停',resume:'继续任务',cancel:'取消任务',retry_node:'重试失败节点'}
 const reasons:Record<string,string>={model_error:'模型服务拒绝了本次请求',waiting_for_worker:'等待后台接单',author_queue_limit:'定稿已保存，记忆提取未排入队列。请等排队任务少于 20 项后，在任务详情中重试。',author_worker_limit:'你已有 2 项任务正在运行，空出后会自动开始。',worker_limit:'站点的执行位已满，空出后会自动开始',site_restored:'站点刚完成恢复，请核对版本和授权后再继续',stale_revision:'原文已换版',external_forbidden:'外发授权已关闭',uncertain:'外部请求结果不明，请先核对服务商的记录。'}
 const trace=ref<S['TraceEntry'][]>([])
@@ -23,7 +23,6 @@ const {task,monitor,reset,failure,act}=useTask(path,async detail=>{
 const unread=computed(()=>notices.value.filter(n=>!n.read_at).length)
 const rows=computed(()=>tasks.value.filter(t=>filter.value==='all'||(filter.value==='active'?['running','queued'].includes(t.status):['paused','awaiting_confirmation','uncertain','stale','failed'].includes(t.status))))
 const work=(id:string|null)=>props.books.find(b=>b.id===id)
-const kind=(k:string|null,ch:string|null)=>k==='review'?(ch?'单章审稿':'批量审稿'):k&&kinds[k]||'后台任务'
 function destination(id:string,kind:string|null,ch:string|null,project?:string|null,study?:string|null){
  if(kind==='book_discussion')return '/new?mode=dialogue&discussion='+id
  if(study)return '/study/'+study+'?task='+id

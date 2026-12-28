@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLockedDraft } from '../../shared/session'
 import {ref,computed,nextTick,watch} from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import {ArrowLeft,Plus,Trash2,Unplug,Waypoints,Check,Move,Search,GitBranch,FilePenLine,BookOpen,UserRoundCheck,ScanText,NotebookPen,LibraryBig,Boxes} from '@lucide/vue'
@@ -10,7 +11,7 @@ const graph=ref<Graph>(props.source?JSON.parse(JSON.stringify(props.source.defin
 const initialSignature=ref('')
 const dirty=computed(()=>JSON.stringify([props.source?.id,name.value,graph.value])!==initialSignature.value)
 onBeforeRouteLeave(()=>!dirty.value||confirm('工作流有未保存的修改，确定离开吗？'))
-defineExpose({allowLeave:()=>!dirty.value||confirm('工作流有未保存的修改，确定关闭吗？')})
+defineExpose({dirty,allowLeave:()=>!dirty.value||confirm('工作流有未保存的修改，确定关闭吗？')})
 graph.value.edges??=[]
 const name=ref(props.source?.title||''),chosen=ref(graph.value.nodes.find(n=>n.id==='writer')?.id||graph.value.nodes[0]?.id||''),selected=computed(()=>graph.value.nodes.find(n=>n.id===chosen.value)),source=ref(''),port=ref(''),board=ref<HTMLElement>()
 const {run,busy,error}=useAction(),note=ref(''),zoom=ref(100)
@@ -26,6 +27,10 @@ const upstream=computed(()=>inputAncestors(graph.value,chosen.value))
 const permitted=computed(()=>props.flows.filter(f=>!f.definition.requires_binding&&(!f.project_id||f.project_id===props.source?.project_id)))
 const total=computed(()=>writerCount(graph.value.nodes,permitted.value))
 const fragment=ref(total.value===0)
+const restoreDraft = useLockedDraft('canvas:' + (props.source?.id || 'new'), () => dirty.value, {
+  graph, name, chosen, fragment, initialSignature,
+})
+restoreDraft()
 function setType(event:Event){const n=selected.value;if(!n)return;const type=(event.target as HTMLSelectElement).value;n.equals=type==='boolean'?true:type==='number'?0:''}
 function operation(){const n=selected.value;if(n?.operation==='context'){delete n.agent_version_id;delete n.model_profile_id;delete n.prompt;delete n.optional}}
 function allowedAsModel(n:Step){return modelNodes.includes(n.type)||n.type==='custom'&&n.operation!=='context'}

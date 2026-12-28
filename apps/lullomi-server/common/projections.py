@@ -297,6 +297,12 @@ def projections(schemas):
         columns(m.NodeRun, "generation node_path round_no attempt status created_at updated_at"),
         pages="tasks.trace",
     )
+    running = expose(
+        "",
+        "RunningTask",
+        {"id": ID, "kind": TEXT, "source_title": nullable(TEXT), "chapter_title": nullable(TEXT)},
+    )
+    expose("tasks.running_tasks", "RunningTasks", {"items": array(running)})
     expose(
         "",
         "NotificationInfo",
