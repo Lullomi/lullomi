@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePlanningRequests } from './usePlanningRequests'
+import { useLockedDraft } from '../../shared/session'
 import { computed, ref } from 'vue'
 import {
   Check,
@@ -28,6 +30,7 @@ const { run, busy, error } = useAction()
 const {
   connections,
   model,
+  selection,
   target,
   issue: modelIssue,
   loading,
@@ -36,7 +39,7 @@ const {
 } = usePlanningModels()
 const question = ref(''),
   showTools = ref(false),
-  selected = ref(''),
+  reference = ref<Pick<Plan, 'id' | 'lock_version'>>(),
   preview = ref(false),
   consent = ref(false),
   taskId = ref(''),
@@ -69,7 +72,17 @@ const sources = computed(() =>
       i.proposal.body,
   ),
 )
-const source = computed(() => sources.value.find((i) => i.id === selected.value))
+const source = computed(() => sources.value.find((item) =>
+  item.id === reference.value?.id && item.lock_version === reference.value.lock_version,
+))
+const selected = computed({
+  get: () => source.value?.id ?? '',
+  set: (id: string) => {
+    const item = sources.value.find((row) => row.id === id)
+    reference.value = item ? { id, lock_version: item.lock_version } : undefined
+  },
+})
+const referenceChanged = computed(() => !!reference.value && !source.value)
 const { task, failure, monitor } = useTask(
   () => branch(props.book),
   async (t) => {
@@ -84,11 +97,21 @@ const inactive = computed(
   () => busy.value || running.value || !!failure.value || task.value?.status === 'uncertain',
 )
 const dirty = computed(() => !!question.value.trim())
+const modelEdited = ref(false)
+const hasDraft = computed(() => dirty.value || modelEdited.value || !!reference.value)
 const canPreview = computed(() => props.ready && dirty.value && !inactive.value)
 const canSend = computed(
-  () => canPreview.value && !modelIssue.value && (allowed.value || consent.value),
+  () => canPreview.value && !modelIssue.value && !referenceChanged.value && (allowed.value || consent.value),
 )
-defineExpose({ dirty })
+const restoreDraft = useLockedDraft('discussion', () => hasDraft.value, {
+  question, reference, selection, modelEdited,
+})
+restoreDraft()
+defineExpose({ dirty, hasDraft })
+function changeModel() {
+  modelEdited.value = true
+  consent.value = false
+}
 async function models() {
   consent.value = false
   await reload()
@@ -105,7 +128,7 @@ function directSend(event?: KeyboardEvent) {
   if (preview.value || event?.isComposing || event?.repeat || event?.keyCode === 229) return
   send()
 }
-let pending: { signature: string; key: string } | undefined
+const post = usePlanningRequests('discussion')
 function send() {
   const t = target.value
   if (!canSend.value || !t) return
@@ -119,9 +142,7 @@ function send() {
       discussion: {
         endpoint_version: t.connection.endpoint_version,
         profile_version: t.profile.lock_version,
-        source: source.value
-          ? { id: source.value.id, lock_version: source.value.lock_version }
-          : null,
+        source: reference.value ?? null,
       },
     }
     emit('working', true)
@@ -132,20 +153,11 @@ function send() {
         allowed.value = true
         consent.value = false
       }
-      // 回执丢失后，即使关闭再打开预览，同一轮手动核对仍使用原键。
-      const signature = JSON.stringify(body)
-      if (pending?.signature !== signature) pending = { signature, key: crypto.randomUUID() }
-      const result = await api<S['PlanningResult']>(
-        branch(book) + '/outline-proposals',
-        'POST',
-        body,
-        undefined,
-        pending.key,
-      )
+      const result = await post<S['PlanningResult']>(branch(book) + '/outline-proposals', body)
       if (!('task_id' in result)) throw Error('没有收到策划任务，请先核对任务记录。')
-      pending = undefined
       taskId.value = result.task_id
       question.value = selected.value = ''
+      modelEdited.value = false
       preview.value = false
       await monitor(result.task_id)
     } finally {
@@ -236,6 +248,10 @@ function decide(item: Plan, action: 'lock' | 'unlock' | 'accept') {
         <p v-if="failure || (error && !preview)" class="error" role="alert">
           {{ failure || error }}
         </p>
+        <small v-if="referenceChanged" class="row wrap" role="alert">
+          原参考已变化，请重新选择本轮参考。
+          <button type="button" @click="selected = ''">取消引用</button>
+        </small>
         <label v-if="sources.length" class="row reference"
           >本轮参考<select v-model="selected" :disabled="inactive">
             <option value="">不附带历史内容</option>
@@ -293,9 +309,10 @@ function decide(item: Plan, action: 'lock' | 'unlock' | 'accept') {
           v-if="connections.length"
           v-model="model"
           aria-label="策划模型"
-          @change="consent = false"
+          @change="changeModel"
           :disabled="inactive"
         >
+          <option v-if="!model" disabled value="">请选择策划模型</option>
           <option v-for="t in connections" :key="t.profile.id" :value="t.profile.id">
             {{ t.connection.name }} · {{ modelTitle(t.profile) }}
           </option>
@@ -330,6 +347,7 @@ function decide(item: Plan, action: 'lock' | 'unlock' | 'accept') {
         </div>
       </div>
       <div class="scroll stack">
+        <small v-if="referenceChanged">原参考已变化，请返回对话重新选择或取消引用。</small>
         <p class="prose">{{ question.trim() }}</p>
         <div v-if="source" class="panel">
           <small>仅引用此方案</small>

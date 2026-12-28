@@ -2,7 +2,6 @@
 import { computed, ref, defineAsyncComponent, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  ListChecks,
   Bell,
   Library,
   Trash2,
@@ -14,6 +13,7 @@ import {
 import { session } from '../shared/session'
 import Logo from '../shared/Logo.vue'
 import HeaderSearch from '../features/library/HeaderSearch.vue'
+import HeaderTasks from '../features/library/HeaderTasks.vue'
 import Auth from '../features/account/Auth.vue'
 import { message } from '../shared/http'
 import PrimaryNav from './PrimaryNav.vue'
@@ -116,13 +116,12 @@ async function leave() {
       <PrimaryNav v-if="navigation.mode === 'mixed'" />
       <div class="row right">
         <HeaderSearch :key="user.me.id" @open="menu = false" />
-        <RouterLink
+        <HeaderTasks
+          :key="'tasks-' + user.me.id"
           :to="{ path: '/tasks', query: { book: taskQuery } }"
-          aria-label="任务"
-          :aria-current="tasks && !notice ? 'page' : undefined"
-        >
-          <ListChecks /><span>任务</span>
-        </RouterLink>
+          :current="tasks && !notice"
+          @open="menu = false"
+        />
         <RouterLink
           :to="{ path: '/tasks', query: { notice: '1', book: taskQuery } }"
           aria-label="通知"

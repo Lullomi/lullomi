@@ -1,10 +1,12 @@
 import pytest
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import OperationalError
 
 from adapters import provider
+from common.db import actor, change
 from domains import models as m
 from tests.conftest import Author
-from worker.engine import tick
+from worker.engine import claim, run_claimed, tick
 
 
 def test_unavailable_database(client, monkeypatch):
@@ -352,6 +354,92 @@ def test_release_history_and_added_chapter(author):
     )
     Author("other").call("GET", path, status=404)
     assert a.call("GET", queue)["blocked_reason"] == "missing_chapter"
+
+
+def test_running_tasks_after_signing_back_in_as_original_author(author):
+    other = Author("other")
+    other.call("POST", "/auth/login", {"username": "writer", "password": "Lullomi-demo-2026!"})
+    assert other.call("GET", "/me")["id"] == author.id
+    path = "/me/running-tasks?expected_author_id="
+    assert other.call("GET", path + author.id) == {"items": []}
+    assert other.call("GET", path + other.id, status=409)["code"] == "session_changed"
+
+
+def test_running_tasks_reject_changed_session_before_returning_titles(model):
+    a = model
+    a.call("POST", a.b + "/tasks", a.payload, 202)
+    assert claim()
+    path = "/me/running-tasks"
+    other = Author("other")
+    error = a.call("GET", f"{path}?expected_author_id={other.id}", status=409)
+    assert error["code"] == "session_changed" and "items" not in error
+    a.call("GET", path, status=422)
+
+
+def test_running_tasks_only_current_author_and_running_state(model, client):
+    a = model
+    path = f"/me/running-tasks?expected_author_id={a.id}"
+    assert client.get("/api/v1" + path).status_code == 401
+    task = a.call("POST", a.b + "/tasks", a.payload, 202)
+    assert a.call("GET", path) == {"items": []}
+    node = claim()
+    assert node
+    other = Author("other")
+    assert not other.call("GET", f"/me/running-tasks?expected_author_id={other.id}")["items"]
+    expected = {
+        "id": task["id"],
+        "kind": "write",
+        "source_title": "灯下",
+        "chapter_title": "序",
+    }
+    events = m.TaskEvent.objects.count()
+    assert a.call("GET", path) == a.call("GET", path) == {"items": [expected]}
+    assert m.TaskEvent.objects.count() == events and not a.calls
+    run_claimed(node)
+    assert not a.call("GET", path)["items"] and len(a.calls) == 1
+
+
+@pytest.mark.parametrize("parent", [m.Project, m.Branch, m.Chapter])
+def test_running_tasks_hide_disabled_parent(model, parent):
+    a = model
+    task = a.call("POST", a.b + "/tasks", a.payload, 202)
+    assert claim()
+    with actor(a.id):
+        change(parent.objects.get(owner_id=a.id), is_enabled=False)
+    assert m.Task.objects.get(id=task["id"]).status == "running"
+    assert not a.call("GET", f"/me/running-tasks?expected_author_id={a.id}")["items"]
+
+
+def test_running_tasks_include_study_and_personal_without_prompt(model):
+    a = model
+    path = f"/me/running-tasks?expected_author_id={a.id}"
+    source = SimpleUploadedFile("航线.txt", "序章\n出航。".encode())
+    doc = a.call("POST", "/studies", {"file": source}, upload=True)
+    st = "/studies/" + doc["study_id"]
+    preview = a.call("POST", st + "/preview", {"model_profile_id": a.profile})
+    study = a.call("POST", st + "/runs", {"preview_id": preview["preview_id"]}, 202)
+    assert claim()
+    turn = {
+        "question": "灯塔的来信",
+        "model_profile_id": a.profile,
+        "endpoint_version": 1,
+        "profile_version": 1,
+    }
+    chat = a.call("POST", "/me/book-discussions", turn, 202)
+    assert claim()
+    assert a.call("GET", path)["items"] == [
+        {
+            "id": chat["task_id"],
+            "kind": "book_discussion",
+            "source_title": None,
+            "chapter_title": None,
+        },
+        {"id": study["id"], "kind": "study", "source_title": "航线", "chapter_title": None},
+    ]
+    with actor(a.id):
+        change(m.Study.objects.get(pk=doc["study_id"]), is_enabled=False)
+    assert [row["id"] for row in a.call("GET", path)["items"]] == [chat["task_id"]]
+    assert not a.calls
 
 
 def test_personal_notifications_and_idempotent_read(model):

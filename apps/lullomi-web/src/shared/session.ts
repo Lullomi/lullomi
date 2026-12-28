@@ -1,5 +1,6 @@
 import {defineStore} from 'pinia'
-import {ref,shallowRef,watch,onBeforeUnmount} from 'vue'
+import {ref,shallowRef,watch,onBeforeUnmount,toValue,type Ref} from 'vue'
+import {useRoute} from 'vue-router'
 import {api,credentials,Problem,type Chapter,type S,type Draft} from './http'
 import Dexie, {type Table} from 'dexie'
 export type Copy={key:string,owner:string,path:string,etag:string,paragraphs:{id:string,text:string}[],time:number,request:string,newChapter?:{id:string,title:string,volume:string|null}}
@@ -53,6 +54,7 @@ export function discardCopy(row: Copy) {
 
 const pendingPrefix = 'lullomi.pending.'
 const pendingTabs = new Map<string, number>()
+const pendingHere = ref(new Set<string>())
 const channel = new BroadcastChannel('lullomi-session')
 const pendingLifetime = 150_000
 export function protectDraft(owner: string, isPending: () => boolean) {
@@ -71,8 +73,7 @@ export function protectDraft(owner: string, isPending: () => boolean) {
     pulse = window.setInterval(() => announce(Date.now()), 30_000)
   }
   function stop() {
-    if (!pendingTabs.has(key)) return
-    pendingTabs.delete(key)
+    if (!pendingHere.value.delete(key)) return
     release?.()
     release = undefined
     if (pulse !== undefined) { clearInterval(pulse); pulse = undefined }
@@ -80,8 +81,8 @@ export function protectDraft(owner: string, isPending: () => boolean) {
   }
   function update() {
     if (!isPending()) return stop()
-    if (pendingTabs.has(key)) return
-    pendingTabs.set(key, Date.now())
+    if (pendingHere.value.has(key)) return
+    pendingHere.value.add(key)
     startPulse()
     if (!navigator.locks) return
     const held = new Promise<void>(resolve => { release = resolve })
@@ -100,6 +101,7 @@ export function protectDraft(owner: string, isPending: () => boolean) {
 }
 function hasPending(owner: string) {
   const prefix = pendingPrefix + owner + '.'
+  if (pendingHere.value.size) return true
   const now = Date.now()
   let found = false
   try {
@@ -125,39 +127,121 @@ export function offlineOwner(){
 }
 export function stopOffline(){sessionStorage.removeItem('offline.owner');sessionStorage.removeItem('offline.until');localStorage.removeItem('offline.owner')}
 export function allowOffline(owner:string){sessionStorage.setItem('offline.owner',owner);sessionStorage.setItem('offline.until',String(Date.now()+12*60*60*1000));localStorage.setItem('offline.owner',owner)}
+
+// 仅在当前标签的内存中保存明确选择的表单字段和未确认的操作标识。不要传入凭据、会话或运行中的请求。
+const lockedDrafts = new Map<string, Map<string, string>>()
+export function useLockedDraft(
+  name: string | (() => string),
+  dirty: () => boolean,
+  fields: Record<string, Ref<unknown>>,
+) {
+  const user = session(), route = useRoute(), owner = user.me!.id
+  const key = () => JSON.stringify([route.fullPath, toValue(name)])
+  let active = true
+  onBeforeUnmount(() => {
+    active = false
+    if (!user.locked || user.me || !dirty()) return
+    const drafts = lockedDrafts.get(owner) ?? new Map<string, string>()
+    const values = Object.entries(fields).map(([field, input]) => [field, input.value])
+    drafts.set(key(), JSON.stringify(Object.fromEntries(values)))
+    lockedDrafts.set(owner, drafts)
+  })
+  // 异步表单须先完成初始化，避免服务器初值覆盖本次恢复的输入。
+  return function restore() {
+    if (!active || user.me?.id !== owner) return false
+    const id = key(), drafts = lockedDrafts.get(owner), snapshot = drafts?.get(id)
+    if (!drafts || !snapshot) return false
+    const values = JSON.parse(snapshot)
+    for (const [field, input] of Object.entries(fields)) input.value = values[field]
+    drafts.delete(id)
+    if (!drafts.size) lockedDrafts.delete(owner)
+    return true
+  }
+}
+
 export const session=defineStore('session',()=>{
 const offline=shallowRef<PaperCache>();const me=shallowRef<S['AuthorProfile']>();const ready=ref(false),locked=ref(false),shared=ref(localStorage.getItem('shared')==='1'),lockWarning=ref('')
-function lock(){
- const owner=me.value?.id||offline.value?.owner
- if(owner&&hasPending(owner)){lockWarning.value='另一个标签页有尚未同步的正文。该标签页仍保持打开，请先同步或下载正文。';return false}
- credentials();locked.value=!!me.value||!!offline.value;me.value=undefined;offline.value=undefined;ready.value=true;sessionStorage.removeItem('offline.owner');lockWarning.value='';return true
-}
-function lockOffline(){if(offline.value)lock()}
-channel.onmessage=event=>{
- const data=event.data as {type?:string,key?:string,at?:number}
- if(data.type==='draft'&&data.key?.startsWith(pendingPrefix)){
-  if(data.at)pendingTabs.set(data.key,data.at);else pendingTabs.delete(data.key)
-  return
- }
- if(data.type==='login'||data.type==='logout'){
-  if(data.type==='logout'&&me.value?.id&&hasPending(me.value.id)){
-   lockWarning.value='另一个标签页有尚未同步的正文。该标签页仍保持打开，请先同步或下载正文。';return
+let deferredLock = false
+let generation = 0
+function lock() {
+  generation++
+  credentials()
+  if (me.value || offline.value) locked.value = true
+  // 其他标签的草稿只阻止主动退出，不能让本页继续沿用已经失效的身份。
+  if (pendingHere.value.size) {
+    deferredLock = true
+    lockWarning.value = '本页有尚未同步的正文，请先同步或下载正文。'
+    return false
   }
-  if(lock())stopOffline()
-  return
- }
+  deferredLock = false
+  me.value = undefined
+  offline.value = undefined
+  ready.value = true
+  sessionStorage.removeItem('offline.owner')
+  lockWarning.value = ''
+  return true
 }
-window.addEventListener('expired',()=>{if(lock())stopOffline()})
-async function init(){try{me.value=await api<S['AuthorProfile']>('/me');offline.value=undefined;if(offlineOwner()&&offlineOwner()!==me.value.id)stopOffline()}
- catch(e){
- if(e instanceof Problem&&e.status===401){if(lock())stopOffline();return}
- const owner=offlineOwner(),book=location.pathname.match(/^\/book\/([a-f0-9-]+)\/write(?:\/|$)/)?.[1]
- if(e instanceof TypeError&&owner&&book){const row=await papers.get(owner+':'+book);if(row&&row.owner===owner&&offlineOwner()===owner){offline.value=row;return}}
- throw e
- }finally{ready.value=true}}
-async function login(form:S['Login']){const auth=await api<S['LoginResult']>('/auth/login','POST',form);stopOffline();credentials(auth.csrf_token);shared.value=!!form.shared;localStorage.setItem('shared',shared.value?'1':'0');channel.postMessage({type:'login'});await init();locked.value=false}
+function expire() {
+  if (lock()) stopOffline()
+}
+watch(() => pendingHere.value.size, count => {
+  if (!count && deferredLock) expire()
+})
+function lockOffline(){if(offline.value)lock()}
+channel.onmessage = event => {
+  const data = event.data as {type?:string,key?:string,at?:number}
+  if (data.type === 'draft' && data.key?.startsWith(pendingPrefix)) {
+    if (data.at) pendingTabs.set(data.key, data.at)
+    else pendingTabs.delete(data.key)
+    return
+  }
+  if (data.type === 'login' || data.type === 'logout') expire()
+}
+window.addEventListener('expired', expire)
+async function init(expectedOwner?: string) {
+  const current = ++generation
+  try {
+    const profile = await api<S['AuthorProfile']>('/me')
+    if (current !== generation) return
+    if (expectedOwner && expectedOwner !== profile.id) {
+      throw new Problem(409, 'session_changed', '账号已切换，请重新登录。')
+    }
+    me.value = profile
+    offline.value = undefined
+    locked.value = false
+    if (offlineOwner() && offlineOwner() !== profile.id) stopOffline()
+  } catch (e) {
+    if (current !== generation) return
+    if (e instanceof Problem && e.code === 'session_changed') {
+      expire()
+      throw e
+    }
+    if (e instanceof Problem && e.status === 401) return expire()
+    const owner = offlineOwner(), book = location.pathname.match(/^\/book\/([a-f0-9-]+)\/write(?:\/|$)/)?.[1]
+    if (e instanceof TypeError && owner && book) {
+      const row = await papers.get(owner + ':' + book)
+      if (current === generation && row && row.owner === owner && offlineOwner() === owner) {
+        offline.value = row
+        return
+      }
+    }
+    throw e
+  } finally {
+    ready.value = true
+  }
+}
+async function login(form: S['Login']) {
+  const auth = await api<S['LoginResult']>('/auth/login', 'POST', form)
+  stopOffline()
+  credentials(auth.csrf_token)
+  shared.value = !!form.shared
+  localStorage.setItem('shared', shared.value ? '1' : '0')
+  channel.postMessage({type:'login'})
+  await init(auth.id)
+}
 function endSession(id:string){
  if(!lock()){channel.postMessage({type:'logout',owner:id});return false}
+ lockedDrafts.delete(id)
  stopOffline();if(!shared.value)void papers.where('owner').equals(id).delete();localStorage.removeItem('reading:'+id);sessionStorage.removeItem('reading:'+id);locked.value=false;channel.postMessage({type:'logout',owner:id});return true
 }
 async function logout(){if(!me.value)return;const id=me.value.id;if(hasPending(id))throw Error('另一个标签页有尚未同步的正文。请先回到该标签页完成同步，再退出登录。');if(!shared.value&&await copies.where('owner').equals(id).count())throw Error('仍有未同步稿件，请先在书架核对本机副本。');await api('/auth/logout','POST');if(!endSession(id))throw Error('另一个标签页开始编辑了正文，退出登录已暂停。请先同步或下载该正文。')}

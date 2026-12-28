@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePlanningRequests } from './usePlanningRequests'
+import { useLockedDraft } from '../../shared/session'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
@@ -51,7 +53,7 @@ const emit = defineEmits<{
 const path = '/me/book-discussions'
 const route = useRoute(),
   router = useRouter()
-const { model, connections, target, issue, loading, reload, accountAllowed } = usePlanningModels()
+const { model, selection, preferModel, connections, target, issue, loading, reload, accountAllowed } = usePlanningModels()
 const { busy, error, run } = useAction()
 const wideScreen = window.matchMedia('(min-width: 1021px)')
 const wide = ref(wideScreen.matches)
@@ -91,7 +93,15 @@ function locateChoices() {
     choices.querySelector('button')?.focus({ preventScroll: true })
   }
 }
-const scratch = ref(new Map<string, { text: string; queue?: { index: number; version: number } }>())
+type PendingQuestion = {
+  text: string
+  queue?: { index: number; version: number }
+  // 详情尚未读到时，不把上一个对话的默认值记作本轮选择。
+  selection?: typeof selection.value
+  lookup?: boolean
+  compact?: boolean
+}
+const scratch = ref(new Map<string, PendingQuestion>())
 function toggleSessions() {
   if (focused.value || !wide.value) panel.value = 'sessions'
   else sidebar.value = !sidebar.value
@@ -142,6 +152,8 @@ const pending = computed(
   () => !!id.value && (!status.value || status.value === 'queued' || status.value === 'running'),
 )
 const forkOrigin = ref('')
+const inputKey = computed(() => forkOrigin.value ? 'fork:' + forkOrigin.value + ':' + id.value : id.value)
+const settingsEdited = ref(false)
 const closed = computed(
   () => !forkOrigin.value && (!!detail.value?.next_id || !!detail.value?.project_id),
 )
@@ -234,7 +246,7 @@ const canPreview = computed(() =>
   redirecting.value ? canRedirect.value : !blocked.value && !!question.value.trim(),
 )
 const canSend = computed(
-  () => canPreview.value && !preview.value && !issue.value && !redirecting.value,
+  () => canPreview.value && !preview.value && !issue.value && !redirecting.value && !editingMemo.value,
 )
 const outbound = computed(() =>
   redirecting.value
@@ -243,20 +255,46 @@ const outbound = computed(() =>
 )
 const keys = ['书名', '题材', '作品简介', '创作语言', '目标字数', ...steps.flatMap((s) => s.fields)]
 const visibleFields = computed(() => keys.filter((k) => k in draft.value))
-const changed = computed(
-  () =>
-    JSON.stringify(draft.value) !== JSON.stringify(detail.value?.draft ?? {}) ||
-    JSON.stringify(locked.value) !== JSON.stringify(detail.value?.locked ?? []),
+// 仅暂存作者动过的字段。锁定期间完成的任务可能增加字段或更新原值。
+const changes = computed({
+  get: () => keys.flatMap((field) => {
+    const before = detail.value?.draft[field]
+    const value = draft.value[field]
+    const wasLocked = detail.value?.locked.includes(field) ?? false
+    const isLocked = locked.value.includes(field)
+    return before === value && wasLocked === isLocked
+      ? []
+      : [{ field, before, value, wasLocked, isLocked }]
+  }),
+  set: (edits) => {
+    for (const { field, before, value, wasLocked, isLocked } of edits) {
+      const latest = draft.value[field]
+      const serverLocked = locked.value.includes(field)
+      const conflict = (latest !== before && latest !== value) ||
+        (serverLocked !== wasLocked && latest !== value)
+      if (conflict && !confirm('「' + field + '」已有新版本。确定使用本页修改吗？取消将保留服务器版本。'))
+        continue
+      if (value !== before) draft.value[field] = value
+      if (wasLocked !== isLocked && serverLocked !== isLocked) toggle(field)
+    }
+  },
+})
+const changed = computed(() => changes.value.length > 0)
+const hasOtherQuestions = computed(() =>
+  Array.from(scratch.value.values()).some((item) => !!item.text.trim()),
 )
 const dirty = computed(
   () =>
-    !!scratch.value.size ||
+    hasOtherQuestions.value ||
     !!question.value.trim() ||
     changed.value ||
     reviewing.value ||
     edited.value,
 )
-defineExpose({ dirty })
+const hasDraft = computed(() =>
+  dirty.value || settingsEdited.value || !!scratch.value.size || !!picking.value,
+)
+defineExpose({ dirty, hasDraft })
 let stop: (() => void) | undefined,
   version = 0
 onBeforeUnmount(() => {
@@ -283,19 +321,17 @@ async function load(taskId: string) {
       const row = await api<S['Conversation']>(
         via ? url + '?via_id=' + encodeURIComponent(via) : url,
       )
-      if (token !== version) return false
+      if (token !== version || taskId !== id.value) return false
+      if (row.id !== taskId) throw Error('对话与请求不一致，请刷新进度。')
       const first = !cursor
       const followEnd = !behind.value
-      if (first) {
-        lookup.value = row.lookup
-        if (connections.value.some((t) => t.profile.id === row.model_profile_id))
-          model.value = row.model_profile_id
-      }
+      const entering = detail.value?.id !== row.id
       cursor = row.last_seq
       partial.value = row.partial
       detail.value = row
       draft.value = { ...row.draft }
       locked.value = [...row.locked]
+      if (entering) resumeTurn(row)
       failure.value = ''
       await nextTick()
       const panel = transcript.value
@@ -312,7 +348,7 @@ async function load(taskId: string) {
       }
       return pending.value
     } catch (e) {
-      if (token === version && e instanceof Problem && e.status === 404) {
+      if (token === version && taskId === id.value && e instanceof Problem && e.status === 404) {
         if (removal.value?.id !== taskId) {
           await clearConversation()
           error.value = '这段对话已删除或无法访问，可以开始新对话。'
@@ -350,7 +386,11 @@ async function load(taskId: string) {
       () => cursor,
     )
 }
-async function open(taskId: string) {
+async function open(taskId: string, text = scratch.value.get(taskId)?.text ?? '') {
+  // 允许读取失败后继续改问题。详情回来时不能再用旧文字覆盖它。
+  question.value = text
+  settingsEdited.value = false
+  lookup.value = false
   partial.value = ''
   behind.value = false
   canJumpToOptions.value = false
@@ -361,11 +401,13 @@ async function open(taskId: string) {
   search.value = ''
   compact.value = false
   memo.value = undefined
+  editingMemo.value = false
+  const leavingFork = !!forkOrigin.value
   forkOrigin.value = ''
   redirecting.value = false
   stop?.()
-  version++
-  if (taskId !== id.value || String(route.query.discussion || '') !== taskId) {
+  const token = ++version
+  if (leavingFork || taskId !== id.value || String(route.query.discussion || '') !== taskId) {
     id.value = taskId
     detail.value = undefined
     draft.value = {}
@@ -375,11 +417,47 @@ async function open(taskId: string) {
       query: { mode: 'dialogue', discussion: taskId || undefined },
     })
   }
+  if (token !== version || taskId !== id.value) return
   if (taskId) await load(taskId)
   else {
     failure.value = ''
-    lookup.value = false
+    resumeTurn()
   }
+}
+function rememberQuestion(rows: Map<string, PendingQuestion>, includeSettings = false) {
+  const key = inputKey.value
+  const saved = rows.get(key)
+  if (!question.value && !settingsEdited.value && !saved && !includeSettings) return
+  if (id.value && detail.value?.id !== id.value) {
+    // 读取失败期间能编辑问题和选模型，其他设置仍以暂存为准。
+    const pending = { ...saved, text: question.value }
+    if (settingsEdited.value) pending.selection = selection.value
+    rows.set(key, pending)
+    return
+  }
+  rows.set(key, {
+    text: question.value,
+    queue: selected.value,
+    selection: selection.value,
+    lookup: lookup.value,
+    compact: compact.value,
+  })
+}
+// 只在本轮详情核对成功后，或进入独立的新对话时消费暂存。
+function resumeTurn(row?: S['Conversation']) {
+  const key = inputKey.value
+  const saved = scratch.value.get(key)
+  if (!settingsEdited.value) {
+    if (saved?.selection !== undefined) {
+      selection.value = saved.selection
+      settingsEdited.value = true
+    } else if (row) preferModel(row.model_profile_id)
+  }
+  lookup.value = saved?.lookup ?? row?.lookup ?? false
+  compact.value = saved?.compact ?? false
+  selected.value = saved?.queue
+  scratch.value.delete(key)
+  restoreDraft()
 }
 function switchConversation(taskId: string) {
   if (busy.value) return
@@ -395,26 +473,17 @@ function switchConversation(taskId: string) {
     !confirm('未保存的草案、核对修改或新对话内容将被放弃，确定切换吗？')
   )
     return
-  if (!forkOrigin.value && taskId !== id.value && question.value) {
-    scratch.value.set(id.value, { text: question.value, queue: selected.value })
-  }
-  const saved = scratch.value.get(taskId)
-  scratch.value.delete(taskId)
-  question.value = saved?.text ?? ''
+  if (forkOrigin.value) scratch.value.delete(inputKey.value)
+  else if (taskId !== id.value) rememberQuestion(scratch.value)
   review.value = {}
   baseline.value = {}
-  lastRequest = lastCreation = ''
-  run(async () => {
-    await open(taskId)
-    selected.value = saved?.queue
-  })
+  run(() => open(taskId))
 }
 async function clearConversation() {
-  question.value = scratch.value.get('')?.text ?? ''
-  scratch.value.delete('')
+  // 切回新对话前，只移除已确认不可用的目标，保留其他对话的暂存。
+  if (inputKey.value) scratch.value.delete(inputKey.value)
   review.value = {}
   baseline.value = {}
-  lastRequest = lastCreation = ''
   error.value = ''
   await open('')
 }
@@ -476,16 +545,18 @@ function removeConversation() {
 onMounted(() => {
   wideScreen.addEventListener('change', changeWidth)
   window.addEventListener('keydown', escapeFocus)
-  void run(() => open(id.value))
+  void run(async () => {
+    restoreInputs()
+    if (!forkOrigin.value) return open(id.value)
+    question.value = scratch.value.get(inputKey.value)?.text ?? ''
+    if (id.value) await load(id.value)
+    else resumeTurn()
+  })
 })
-watch(connections, (rows, old) => {
-  if (
-    !old.length &&
-    detail.value &&
-    rows.some((t) => t.profile.id === detail.value?.model_profile_id)
-  )
-    model.value = detail.value.model_profile_id
-})
+function toggleCompact() {
+  settingsEdited.value = true
+  compact.value = !compact.value
+}
 function toggle(k: string) {
   locked.value = locked.value.includes(k)
     ? locked.value.filter((v) => v !== k)
@@ -573,7 +644,13 @@ function fork(taskId: string, retryQuestion = '') {
   selected.value = undefined
   review.value = {}
   baseline.value = {}
-  question.value = ''
+  question.value = retryQuestion
+  settingsEdited.value = false
+  if (taskId !== id.value) {
+    detail.value = undefined
+    draft.value = {}
+    locked.value = []
+  }
   compact.value = false
   run(async () => {
     if (taskId) await load(taskId)
@@ -581,12 +658,8 @@ function fork(taskId: string, retryQuestion = '') {
       stop?.()
       version++
       id.value = ''
-      detail.value = undefined
       failure.value = ''
-      draft.value = {}
-      locked.value = []
     }
-    question.value = retryQuestion
     await nextTick()
     composer.value?.focus()
   })
@@ -612,7 +685,8 @@ function input(choice?: string): S['ConversationInput'] | undefined {
     endpoint_version: t.connection.endpoint_version,
     profile_version: t.profile.lock_version,
     draft: draft.value,
-    locked: locked.value,
+    // 锁定项是集合，恢复时字段的遍历顺序不应改变请求签名。
+    locked: [...locked.value].sort(),
     tools: lookup.value,
     mode: forkOrigin.value && id.value ? 'fork' : redirecting.value ? 'steer' : 'continue',
     compact: compact.value,
@@ -652,8 +726,6 @@ function check(steer = false) {
   redirecting.value = steer
   if (!canPreview.value) return
   error.value = ''
-  memo.value = undefined
-  editingMemo.value = false
   preview.value = true
 }
 function closePreview() {
@@ -664,8 +736,7 @@ function closePreview() {
     redirecting.value = false
   }
 }
-let lastRequest = '',
-  key = ''
+const post = usePlanningRequests('new-discussion')
 function directSend(event?: KeyboardEvent) {
   if (!canSend.value || event?.isComposing || event?.repeat || event?.keyCode === 229) return
   const body = input()
@@ -697,18 +768,11 @@ function submit(body: S['ConversationInput'], source: 'choice' | 'message' | 'pr
           throw Error('模型已变化，请核对后重新选择。')
         body.context_hash = view.context_hash
       }
-      const signature = JSON.stringify(body)
-      if (signature !== lastRequest) {
-        key = crypto.randomUUID()
-        lastRequest = signature
-      }
-      const result = await api<S['DiscussionReceipt']>(path, 'POST', body, undefined, key)
+      const result = await post<S['DiscussionReceipt']>(path, body)
       if (token !== version) return
-      lastRequest = ''
       preview.value = false
-      if (source !== 'choice') question.value = ''
       const queued = source === 'choice' ? selected.value : undefined
-      await open(result.task_id)
+      await open(result.task_id, source === 'choice' ? question.value : '')
       if (queued && question.value === detail.value?.questions[queued.index])
         selected.value = { index: queued.index, version: detail.value.queue_version }
     } catch (e) {
@@ -736,6 +800,23 @@ const review = ref<Record<string, string>>({})
 const baseline = ref<Record<string, string>>({})
 const edited = computed(() => keys.some((k) => review.value[k] !== baseline.value[k]))
 const reviewLocks = ref<string[]>([])
+// 切换时详情可能还在路上。问题和设置按对话保存，不依赖草案是否已载入。
+const unsent = computed({
+  get: () => {
+    const rows = new Map(scratch.value)
+    rememberQuestion(rows, changed.value || edited.value || reviewing.value || !!picking.value)
+    return Array.from(rows.entries())
+  },
+  set: (rows) => { scratch.value = new Map(rows) },
+})
+const restoreInputs = useLockedDraft('discussion-inputs', () => hasDraft.value, {
+  id, forkOrigin, unsent,
+})
+const restoreDraft = useLockedDraft(
+  () => 'new-discussion:' + inputKey.value,
+  () => (!id.value || detail.value?.id === id.value) && (dirty.value || !!picking.value),
+  { changes, review, baseline, memo, memoInput, editingMemo, picking },
+)
 const validGoal = computed(() => {
   const value = review.value.目标字数?.trim()
   return !value || (/^[1-9][0-9]*$/.test(value) && Number.isSafeInteger(Number(value)))
@@ -758,14 +839,16 @@ function reviewBook() {
   if (!Object.hasOwn(languages, next.创作语言)) next.创作语言 = m.language
   // 保留作者在核对框写下的修改，草案有新内容时只更新相应字段。
   for (const k of keys) {
-    if (next[k] !== baseline.value[k] || reviewLocks.value.includes(k)) review.value[k] = next[k]
+    const localEdit = review.value[k] !== baseline.value[k]
+    const conflict = localEdit && next[k] !== baseline.value[k] && next[k] !== review.value[k]
+    if (!localEdit || reviewLocks.value.includes(k) ||
+      (conflict && !confirm('「' + k + '」的草案已有更新。确定保留核对时的修改吗？取消将使用最新草案。')))
+      review.value[k] = next[k]
   }
   baseline.value = next
   error.value = ''
   reviewing.value = true
 }
-let lastCreation = '',
-  creationKey = ''
 function create() {
   if (!reviewing.value || blocked.value || status.value !== 'completed') return
   const d = review.value
@@ -777,23 +860,12 @@ function create() {
     language: d.创作语言 as keyof typeof languages,
     word_target: d.目标字数?.trim() ? Number(d.目标字数) : null,
     cover_base64: props.metadata.cover_base64,
-    guide: checkpoint({ step: 4, fields: d, locked: reviewLocks.value }),
-  }
-  const signature = JSON.stringify(body)
-  if (lastCreation !== signature) {
-    creationKey = crypto.randomUUID()
-    lastCreation = signature
+    guide: checkpoint({ step: 4, fields: d, locked: [...reviewLocks.value].sort() }),
   }
   run(async () => {
     emit('working', true)
     try {
-      const book = await api<Book>(
-        path + '/' + id.value + '/confirm',
-        'POST',
-        body,
-        undefined,
-        creationKey,
-      )
+      const book = await post<Book>(path + '/' + id.value + '/confirm', body)
       reviewing.value = false
       emit('created', book)
     } finally {
@@ -1034,6 +1106,7 @@ function create() {
           查看下一轮<ArrowRight />
         </button>
         <form v-else class="compose" @submit.prevent="directSend()">
+          <small v-if="editingMemo">有未完成的纪要修改，请打开预览继续编辑。</small>
           <div v-if="!forkOrigin && detail?.questions.length" class="panel stack queue">
             <strong>待发追问 · 逐条确认后发送</strong>
             <div v-for="(q, i) in detail.questions" :key="i" class="row between wrap">
@@ -1160,9 +1233,11 @@ function create() {
       <select
         v-if="connections.length"
         v-model="model"
+        @change="settingsEdited = true"
         aria-label="策划模型"
         :disabled="busy || loading"
       >
+        <option v-if="!model" disabled value="">请选择策划模型</option>
         <option v-for="t in connections" :key="t.profile.id" :value="t.profile.id">
           {{ t.connection.name }} · {{ modelTitle(t.profile) }}
         </option>
@@ -1175,7 +1250,7 @@ function create() {
             v-if="turns.length && !closed"
             type="button"
             :disabled="blocked"
-            @click="compact = !compact"
+            @click="toggleCompact"
           >
             <Minimize2 />{{ compact ? '取消本次压缩' : '压缩上下文' }}
           </button>
@@ -1201,6 +1276,7 @@ function create() {
         <label class="row"
           ><input
             v-model="lookup"
+            @change="settingsEdited = true"
             type="checkbox"
             :disabled="blocked"
           />允许检索本段问答和草案</label
@@ -1327,7 +1403,7 @@ function create() {
       <p>
         只在建书时需要书名。确认后保存作品信息与策划资料，将填写的大纲写入故事大纲。不会生成章节或开启作品外发。
       </p>
-      <small v-if="question.trim() || detail?.questions.length || scratch.size"
+      <small v-if="question.trim() || detail?.questions.length || hasOtherQuestions"
         >还有未发送的问题。建书离开时，会丢弃本页各段对话中未发送的输入。</small
       >
       <div class="scroll stack">

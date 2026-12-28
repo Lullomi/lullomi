@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLockedDraft } from '../../shared/session'
 import { ref, onMounted, computed, watch } from 'vue'
 import AgentManager from './AgentManager.vue'
 import Exchange from './Exchange.vue'
@@ -134,11 +135,20 @@ function selectSection(key: string) {
   if (tab.value !== key) return router.push({ query: { tab: key } })
 }
 
+const connectionDirty = () => !!(name.value || endpoint.value || secret.value || model.value ||
+  protocol.value !== 'openai_compatible' || changed(settings.value) || inputPrice.value || outputPrice.value || currency.value)
+const restoreConnection = useLockedDraft('connection', () => tab.value === 'connections' &&
+  (connectionDirty() || !!connectionView.value?.dirty), {
+  picked, name, endpoint, model, protocol, settings, pricing, inputPrice, outputPrice, currency,
+})
+const flowId = computed({
+  get: () => source.value?.id,
+  set: (id) => { source.value = flows.value.find(flow => flow.id === id) },
+})
+const restoreCanvas = useLockedDraft('workflow', () => !!canvasView.value?.dirty, { canvas, flowId })
 function allowConnectionChange() {
   if (connectionView.value) return connectionView.value.allowLeave()
-  const dirty = name.value || endpoint.value || secret.value || model.value ||
-    protocol.value !== 'openai_compatible' || changed(settings.value) || inputPrice.value || outputPrice.value || currency.value
-  return !dirty || confirm('模型连接有未保存的修改，确定离开吗？')
+  return !connectionDirty() || confirm('模型连接有未保存的修改，确定离开吗？')
 }
 function allowFormLeave() {
   if (tab.value === 'styles') return stylesView.value?.allowLeave()
@@ -179,7 +189,14 @@ onMounted(() =>
   run(async () => {
     await load()
     loaded.value = true
-    if (tab.value === 'connections') picked.value = connections.value[0]?.id ?? ''
+    if (tab.value === 'connections') {
+      if (!restoreConnection()) picked.value = connections.value[0]?.id ?? ''
+      else if (picked.value && !current.value) {
+        picked.value = ''
+        note.value = '原连接已不可用，未恢复旧的模型配置。'
+      }
+    }
+    if (tab.value === 'workflows') restoreCanvas()
   }),
 )
 function save() {

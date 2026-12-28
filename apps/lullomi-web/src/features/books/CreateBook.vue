@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { usePlanningRequests } from './usePlanningRequests'
+import { useLockedDraft } from '../../shared/session'
 import { computed, ref, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter, useRoute, onBeforeRouteLeave } from 'vue-router'
 import { ArrowRight, ArrowLeft, PenLine, Check, Lock, Unlock } from '@lucide/vue'
@@ -8,7 +10,7 @@ import Cover from '../../shared/Cover.vue'
 import { languages, coverData } from './identity'
 import Discussion from './Discussion.vue'
 import NewDiscussion from './NewDiscussion.vue'
-import { steps, checkpoint, restore, type Plan, type Guide } from './planning'
+import { steps, checkpoint, restore, guideEdits, mergeGuide, type Plan, type Guide } from './planning'
 const router = useRouter(),
   route = useRoute(),
   existing = String(route.query.book || '')
@@ -30,19 +32,23 @@ const language = ref('zh-Hans'),
   cover = ref<string | null>(),
   readingCover = ref(false)
 const guide = ref<Guide>(restore([])),
-  saved = ref(''),
   ready = ref(!existing),
   working = ref(false),
   hasDiscussion = ref(mode.value === 'dialogue')
-const discussion = ref<{ dirty: boolean }>()
+const discussion = ref<{ dirty: boolean; hasDraft: boolean }>()
 const { error, busy, run } = useAction()
 const disabled = computed(() => busy.value || working.value || readingCover.value || !ready.value)
 const base = computed(() => (book.value ? '/book/' + book.value.id : ''))
 const accepted = computed(() => items.value.filter((a) => a.status === 'accepted'))
 const data = computed(() => checkpoint(guide.value))
 const hasInput = computed(() => Object.keys(data.value.fields).length > 0)
-const dirty = computed(() => JSON.stringify(data.value) !== saved.value)
-saved.value = JSON.stringify(data.value)
+const saved = ref(data.value)
+const dirty = computed(() => JSON.stringify(data.value) !== JSON.stringify(saved.value))
+const newBookEdited = computed(
+  () =>
+    !book.value &&
+    !!(title.value || genre.value || synopsis.value || cover.value || language.value !== 'zh-Hans'),
+)
 const step = computed(() => steps[guide.value.step])
 const metadata = computed(() => ({
   title: title.value.trim(),
@@ -52,12 +58,9 @@ const metadata = computed(() => ({
   synopsis: synopsis.value.trim() || undefined,
 }))
 const valid = computed(() => !!metadata.value.title && !disabled.value)
-let creationKey = crypto.randomUUID(),
-  lastCreate = '',
-  planKey = crypto.randomUUID(),
-  lastPlan = '',
-  departing = false
-const firstChapter = crypto.randomUUID()
+const post = usePlanningRequests('book')
+let departing = false
+const firstChapter = ref<string>()
 function switchMode(key: keyof typeof modes) {
   mode.value = key
   error.value = ''
@@ -86,6 +89,31 @@ async function refresh() {
   items.value = rows
   return rows
 }
+// 已有作品的只读资料和保存基准始终取自本次读取，入口选择不能把它们回滚。
+const restoreEntry = useLockedDraft(
+  'book',
+  () => !departing && (!!unsaved() || !!discussion.value?.hasDraft || !!firstChapter.value),
+  { mode, hasDiscussion, showTitle, firstChapter },
+)
+const restoreMetadata = useLockedDraft(
+  'new-book-metadata',
+  () => !departing && newBookEdited.value,
+  { title, genre, synopsis, language, cover },
+)
+const edits = computed({
+  get: () => guideEdits(saved.value, data.value),
+  set: (changes) => {
+    guide.value = mergeGuide(saved.value, changes, (label) =>
+      confirm('「' + label + '」已有新版本。确定使用本页修改吗？取消将保留服务器版本。'),
+    )
+  },
+})
+const restoreGuide = useLockedDraft('book-guide', () => !departing && dirty.value, { edits })
+function restoreDraft() {
+  restoreEntry()
+  if (!book.value) restoreMetadata()
+  restoreGuide()
+}
 function init() {
   run(async () => {
     const b = await api<S['BookSettings']>('/projects/' + existing)
@@ -96,28 +124,19 @@ function init() {
     genre.value = b.genre || ''
     synopsis.value = b.synopsis || ''
     guide.value = restore(await refresh())
-    saved.value = JSON.stringify(data.value)
+    saved.value = data.value
+    restoreDraft()
     ready.value = true
   })
 }
 onMounted(() => {
   if (existing) init()
+  else restoreDraft()
   window.addEventListener('beforeunload', unload)
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', unload))
 function unsaved() {
-  return (
-    dirty.value ||
-    discussion.value?.dirty ||
-    (!book.value &&
-      !!(
-        title.value ||
-        genre.value ||
-        synopsis.value ||
-        cover.value ||
-        language.value !== 'zh-Hans'
-      ))
-  )
+  return dirty.value || discussion.value?.dirty || newBookEdited.value
 }
 function unload(e: BeforeUnloadEvent) {
   if (!departing && unsaved()) {
@@ -129,31 +148,18 @@ onBeforeRouteLeave(() => departing || !unsaved() || confirm('尚有未保存的�
 async function prepare() {
   if (book.value) return book.value
   if (!metadata.value.title) throw Error('请先填写书名。')
-  const signature = JSON.stringify(metadata.value)
-  if (lastCreate !== signature) {
-    creationKey = crypto.randomUUID()
-    lastCreate = signature
-  }
-  const b = await api<Book>('/projects', 'POST', metadata.value, undefined, creationKey)
+  const b = await post<Book>('/projects', metadata.value)
   book.value = b
   await router.replace({ path: '/new', query: { book: b.id, chapter: route.query.chapter } })
   return b
 }
 async function saveGuide(b: Book) {
   if (!hasInput.value || !dirty.value) return
-  const signature = JSON.stringify(data.value)
-  if (lastPlan !== signature) {
-    planKey = crypto.randomUUID()
-    lastPlan = signature
-  }
-  await api(
-    branch(b) + '/outline-proposals',
-    'POST',
-    { mode: 'wizard', title: b.title + ' · 引导策划', guide: data.value },
-    undefined,
-    planKey,
-  )
-  saved.value = signature
+  const submitted = data.value
+  await post(branch(b) + '/outline-proposals', {
+    mode: 'wizard', title: b.title + ' · 引导策划', guide: submitted,
+  })
+  saved.value = submitted
   await refresh()
 }
 async function created(result: Book) {
@@ -180,11 +186,12 @@ function finish(target: 'write' | 'exit' | 'outline') {
       const ch = requested
         ? rows.find((row) => row.id === requested)
         : rows[0] ||
-          (await api<Chapter>(path, 'POST', {
+          (await post<Chapter>(path, {
             title: '未命名章节',
-            client_chapter_id: firstChapter,
+            client_chapter_id: (firstChapter.value ??= crypto.randomUUID()),
           }))
       if (!ch) throw Error('原章节已不在当前目录中，请从作品概览重新选择章节。')
+      firstChapter.value = undefined
       url = base.value + '/write/' + ch.id
     }
     departing = true

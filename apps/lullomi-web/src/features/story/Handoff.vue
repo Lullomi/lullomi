@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLockedDraft } from '../../shared/session'
 import {computed,onBeforeUnmount,onMounted,ref} from 'vue'
 import {onBeforeRouteLeave,onBeforeRouteUpdate,useRoute,useRouter} from 'vue-router'
 import {BookOpen,BookmarkCheck,NotebookPen} from '@lucide/vue'
@@ -16,6 +17,11 @@ const review=computed(()=>reading.value&&same.value?.status==='approved')
 const selected=computed(()=>facts.value.filter(f=>checked.value.includes(f.id)))
 const pending=computed(()=>plans.value.split('\n').map(v=>v.trim()).filter(Boolean))
 const changed=()=>{dirty.value=true;done.value=''}
+const acknowledged=ref(false)
+const restoreDraft = useLockedDraft(
+  () => ['handoff', final.value?.id, same.value?.lock_version].join(':'),
+  () => dirty.value, { summary, notes, plans, checked, dirty, reading, acknowledged },
+)
 function guard(){return !busy.value&&(!dirty.value||confirm('还没有保存交接，确认离开？'))}
 onBeforeRouteLeave(guard)
 onBeforeRouteUpdate((to) => to.params.chapter === route.params.chapter || guard())
@@ -36,8 +42,8 @@ onMounted(()=>{window.addEventListener('beforeunload',beforeUnload);run(async()=
  }
  if(stale.value)previous.value=await revision(stale.value.revision_id)
  fill(stale.value?undefined:same.value)
+ restoreDraft()
 })})
-const acknowledged=ref(false)
 function reuseNotes(){acknowledged.value=true;notes.value=stale.value?.author_notes||'';plans.value=stale.value?.pending_items.join('\n')||'';changed()}
 function save(approve:boolean){run(async()=>{
  const row=await api<S['HandoffInfo']>(path,'POST',{revision_id:final.value!.id,lock_version:same.value?.lock_version||0,summary:summary.value,pending_items:pending.value,source_refs:checked.value,author_notes:notes.value})

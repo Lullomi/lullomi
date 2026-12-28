@@ -426,14 +426,285 @@ test('已有连接的模型名称与地址修改也受离开保护，恢复原�
   await expect(page).toHaveURL('/models?tab=workflows')
 })
 
-test('任务与通知按查询参数唯一选中', async ({ page }) => {
-  await page.goto('/tasks?notice=1')
-  const current = page.locator('.top .right a[aria-current]')
+const summaryUrl = '**/api/v1/me/running-tasks*'
+async function signBackIn(page: Page, id = 'nav-reader') {
+  await page.route('**/api/v1/auth/login', (r) =>
+    r.fulfill({ json: { id, csrf_token: 'fixture' } }), { times: 1 })
+  await page.route('**/api/v1/me', (r) =>
+    r.fulfill({ json: { id, display_name: '作者', preferences: {} } }), { times: 1 })
+  await page.getByLabel('用户名或邮箱').fill(id)
+  await page.getByLabel('密码', { exact: true }).fill(crypto.randomUUID())
+  await button(page, '登录').click()
+  await expect(button(page, '账号菜单')).toBeVisible()
+}
+
+test('任务悬浮窗锁定后，登录和资料归属不一致时不恢复草稿', async ({ page }) => {
+  await page.route(summaryUrl, (r) => r.fulfill({ status: 401, json: { code: 'session_expired' } }))
+  await page.goto('/models?tab=skills')
+  const text = page.getByLabel('技能正文')
+  await text.fill('原作者的技能')
+  await button(page, '任务').click()
+  await page.route('**/api/v1/auth/login', (r) =>
+    r.fulfill({ json: { id: 'other', csrf_token: 'fixture' } }), { times: 1 })
+  await page.getByLabel('用户名或邮箱').fill('other')
+  await page.getByLabel('密码', { exact: true }).fill(crypto.randomUUID())
+  await button(page, '登录').click()
+  await expect(page.getByRole('alert')).toContainText('账号已切换')
+  await expect(text).toHaveCount(0)
+  await signBackIn(page)
+  await expect(text).toHaveValue('原作者的技能')
+})
+
+for (const type of ['login', 'logout']) {
+  test('任务悬浮窗收到跨标签 ' + type + ' 时锁定，有其他标签未同步正文也停止读取', async ({ page, context }) => {
+    await page.clock.install()
+    const other = await context.newPage()
+    await other.route('**/other', (r) => r.fulfill({ contentType: 'text/html', body: '<p>正文编辑页</p>' }))
+    await other.goto('/other')
+    await other.evaluate(() => localStorage.setItem('lullomi.pending.nav-reader.draft', String(Date.now())))
+    let reads = 0
+    await page.route(summaryUrl, (r) => {
+      reads++
+      return r.fulfill({ json: { items: [{ id: 'one', kind: 'study', source_title: '甲的拆书' }] } })
+    })
+    await page.goto('/library')
+    await button(page, '任务').click()
+    await expect(page.getByText('甲的拆书')).toBeVisible()
+    const slow = await holdResponse(page, summaryUrl, {
+      json: { items: [{ id: 'two', kind: 'study', source_title: '迟到的标题' }] },
+    })
+    await page.clock.fastForward(5100)
+    await slow.requested
+    const cancelled = page.waitForEvent('requestfailed', (r) => r.url().includes('/me/running-tasks'))
+    await other.evaluate((type) => {
+      const channel = new BroadcastChannel('lullomi-session')
+      channel.postMessage({ type })
+      channel.close()
+    }, type)
+    await expect(button(page, '登录')).toBeVisible()
+    await expect(page.getByText('甲的拆书')).toHaveCount(0)
+    await cancelled
+    await slow.finish()
+    await page.clock.fastForward(11000)
+    expect(reads).toBe(1)
+    await expect(page.getByText('迟到的标题')).toHaveCount(0)
+    expect(await other.evaluate(() => !!localStorage.getItem('lullomi.pending.nav-reader.draft'))).toBe(true)
+  })
+}
+
+test('任务悬浮窗在广播到达前按页面作者核对 Cookie 会话', async ({ page }) => {
+  await page.route(summaryUrl, (r) => r.fulfill({ status: 409, json: { code: 'session_changed' } }))
+  await page.goto('/library')
+  const requested = page.waitForRequest(summaryUrl)
+  await button(page, '任务').click()
+  expect(new URL((await requested).url()).searchParams.get('expected_author_id')).toBe('nav-reader')
+  await expect(button(page, '登录')).toBeVisible()
+})
+
+for (const first of [true, false]) {
+  test('任务悬浮窗' + (first ? '首次读取' : '定时刷新') + ' 401 锁定后只恢复原作者的技能草稿', async ({ page }) => {
+    await page.clock.install()
+    let count = 0
+    await page.route(summaryUrl, (r) => {
+      count++
+      if (!first && count === 1) return r.fulfill({ json: { items: [] } })
+      return r.fulfill({ status: 401, json: { code: 'session_expired' } })
+    })
+    await page.goto('/models?tab=skills')
+    const title = page.getByLabel('显示名称')
+    const text = page.getByLabel('技能正文')
+    await title.fill('灯塔')
+    await text.fill('甲的未保存内容')
+    await button(page, '任务').click()
+    if (!first) {
+      await expect(page.getByText('暂无正在执行的任务')).toBeVisible()
+      await page.clock.fastForward(5100)
+    }
+    await expect(page.getByText(/会话已锁定/)).toBeVisible()
+    await expect(text).toHaveCount(0)
+    await page.clock.fastForward(11000)
+    expect(count).toBe(first ? 1 : 2)
+    expect(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage]))).not.toContain('甲的未保存内容')
+    if (!first) {
+      await signBackIn(page, 'other')
+      await expect(text).toHaveValue('')
+      await expect(title).toHaveValue('')
+      await text.fill('乙的未保存内容')
+      await button(page, '任务').click()
+      await expect(page.getByText(/会话已锁定/)).toBeVisible()
+    }
+    await signBackIn(page)
+    await expect(text).toHaveValue('甲的未保存内容')
+    await expect(title).toHaveValue('灯塔')
+    page.once('dialog', (dialog) => dialog.dismiss())
+    await button(page, '文风管理').click()
+    await expect(text).toHaveValue('甲的未保存内容')
+    await text.clear()
+    await title.clear()
+    await button(page, '文风管理').click()
+    await button(page, '技能中心').click()
+    await expect(text).toHaveValue('')
+  })
+}
+
+for (const [path, field, open] of [
+  ['/models?tab=styles', '写作方法', '手动添加文风'],
+  ['/models?tab=workflows', '流程名称', '新建工作流'],
+  ['/models?tab=agents', '角色提示词'],
+  ['/models', '显示名称'],
+  ['/new', '书名'],
+  ['/new', '本轮问题', 'AI 对话'],
+]) {
+  test('任务悬浮窗 401 后恢复未保存的' + field, async ({ page }) => {
+    await page.route(summaryUrl, (r) => r.fulfill({ status: 401, json: { code: 'session_expired' } }))
+    await page.goto(path)
+    if (open) await page.getByText(open, { exact: true }).first().click()
+    const input = page.getByLabel(field, { exact: true })
+    await input.fill('岛上的灯塔')
+    if (path === '/models') await page.getByLabel('个人密钥').fill(crypto.randomUUID())
+    await button(page, '任务').click()
+    await expect(button(page, '登录')).toBeVisible()
+    await signBackIn(page)
+    await expect(input).toBeVisible()
+    await expect(input).toHaveValue('岛上的灯塔')
+    if (path === '/models') await expect(page.getByLabel('个人密钥')).toHaveValue('')
+  })
+}
+
+for (const reason of ['窗口失焦', '文档隐藏']) {
+  test('任务悬浮窗在' + reason + '后停止轮询，返回前台保持收起', async ({ page }) => {
+    await page.clock.install()
+    let reads = 0
+    await page.route(summaryUrl, (r) => {
+      reads++
+      return r.fulfill({ json: { items: [] } })
+    })
+    await page.goto('/library')
+    await button(page, '任务').click()
+    await expect(page.getByText('暂无正在执行的任务')).toBeVisible()
+    await page.evaluate((reason) => {
+      if (reason === '窗口失焦') {
+        window.dispatchEvent(new Event('blur'))
+        window.dispatchEvent(new Event('focus'))
+      } else {
+        Object.defineProperty(document, 'hidden', { configurable: true, value: true })
+        document.dispatchEvent(new Event('visibilitychange'))
+        Reflect.deleteProperty(document, 'hidden')
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+    }, reason)
+    await expect(button(page, '任务')).toHaveAttribute('aria-expanded', 'false')
+    await page.clock.fastForward(11000)
+    expect(reads).toBe(1)
+    await button(page, '任务').click()
+    await expect(page.getByText('暂无正在执行的任务')).toBeVisible()
+    expect(reads).toBe(2)
+  })
+}
+
+test('任务悬浮窗保留通知和作品选择，只有更多进入列表', async ({ page }) => {
+  await page.goto('/tasks?notice=1&book=nav-book')
+  const current = page.locator('.top .right [aria-current]')
   await expect(current).toHaveCount(1)
   await expect(current).toHaveAttribute('aria-label', '通知')
-  await page.getByRole('link', { name: '任务', exact: true }).click()
+  const trigger = button(page, '任务')
+  await trigger.click()
+  const panel = page.getByRole('region', { name: '正在执行的任务' })
+  await expect(panel).toContainText('暂无正在执行的任务')
+  await expect(page).toHaveURL('/tasks?notice=1&book=nav-book')
+  await expect(current).toHaveAttribute('aria-label', '通知')
+  await panel.getByRole('link', { name: '更多' }).click()
+  await expect(panel).toBeHidden()
+  await expect(page).toHaveURL('/tasks?book=nav-book')
   await expect(current).toHaveAttribute('aria-label', '任务')
   await expect(page.locator('.tabs [aria-current]')).toHaveText('作品任务')
+  await trigger.click()
+  await panel.getByRole('link', { name: '更多' }).click()
+  await expect(panel).toBeHidden()
+})
+
+test('任务悬浮窗不打断输入，展开时刷新，收起后停止读取', async ({ page }) => {
+  await page.clock.install()
+  let reads = 0
+  const items = [
+    { id: 'one', kind: 'write', source_title: '渡口', chapter_title: '夜航' },
+    { id: 'two', kind: 'study', source_title: '海岸'.repeat(50), chapter_title: null },
+  ]
+  await page.route(summaryUrl, (route) => {
+    reads++
+    return route.fulfill({ json: { items: reads === 1 ? items : [] } })
+  })
+  await page.goto('/library')
+  const input = page.getByLabel('搜索手记与资料')
+  await input.fill('灯塔')
+  const trigger = button(page, '任务')
+  const panel = page.getByRole('region', { name: '正在执行的任务' })
+  expect(reads).toBe(0)
+  await trigger.click()
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  await expect(panel.getByRole('listitem')).toHaveCount(2)
+  await expect(panel).toContainText('单章写作')
+  await expect(panel).toContainText('渡口')
+  await expect(panel).toContainText('夜航')
+  await expect(panel).toContainText('拆书')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page).toHaveURL('/library')
+  for (const width of [1440, 821, 390, 320]) {
+    await page.setViewportSize({ width, height: 570 })
+    await expect(panel).toBeInViewport({ ratio: 1 })
+    await expect(panel.getByRole('link', { name: '更多' })).toBeInViewport({ ratio: 1 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+  }
+  await page.clock.fastForward(5100)
+  await expect(panel).toContainText('暂无正在执行的任务')
+  await panel.getByRole('link', { name: '更多' }).press('Escape')
+  await expect(trigger).toBeFocused()
+  await expect(panel).toBeHidden()
+  await page.clock.fastForward(11000)
+  expect(reads).toBe(2)
+  await trigger.click()
+  await trigger.click()
+  await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  await trigger.click()
+  await input.click()
+  await expect(panel).toBeHidden()
+  await expect(input).toHaveValue('灯塔')
+})
+
+test('任务悬浮窗区分加载失败和空结果，重试后可用更多', async ({ page }) => {
+  const url = summaryUrl
+  await page.goto('/library')
+  const first = await holdResponse(page, url, { status: 503, json: {} })
+  await button(page, '任务').click()
+  const panel = page.getByRole('region', { name: '正在执行的任务' })
+  await expect(panel).toContainText('正在加载')
+  await first.finish()
+  await expect(panel.getByRole('alert')).toBeVisible()
+  await expect(panel).not.toContainText('暂无')
+  await panel.getByRole('button', { name: '重试' }).click()
+  await expect(panel).toContainText('暂无正在执行的任务')
+  await panel.getByRole('link', { name: '更多' }).click()
+  await expect(page).toHaveURL('/tasks')
+})
+
+test('收起任务悬浮窗后丢弃旧响应，切换顶栏工具时只保留一个面板', async ({ page }) => {
+  await page.goto('/library')
+  const old = await holdResponse(page, summaryUrl, {
+    json: { items: [{ id: 'old', kind: 'study', source_title: '旧记录', chapter_title: null }] },
+  })
+  const trigger = button(page, '任务')
+  const panel = page.getByRole('region', { name: '正在执行的任务' })
+  await trigger.click()
+  await old.requested
+  await button(page, '账号菜单').click()
+  await expect(panel).toBeHidden()
+  await trigger.click()
+  await expect(page.getByLabel('导航布局')).toBeHidden()
+  await expect(panel).toContainText('暂无正在执行的任务')
+  await old.finish()
+  await expect(panel).toContainText('暂无正在执行的任务')
+  await button(page, '搜索').focus()
+  await expect(panel).toBeHidden()
 })
 
 test('个人设置按账号记忆模式，共享设备只读本次会话选择', async ({ page }) => {
@@ -499,3 +770,638 @@ for (const width of [320, 390]) {
     })
   }
 }
+
+const turnUrl = '**/api/v1/me/book-discussions/turn'
+
+async function planningFixture(page: Page) {
+  const connections = ['a', 'b'].map((id) => ({
+    id, name: '连接' + id, endpoint: 'https://example.org/' + id, protocol: 'openai_compatible',
+    endpoint_version: 2, authorized_version: 2, lock_version: 3,
+    profiles: [{ id: 'model-' + id, model_name: '模型' + id, lock_version: 4, settings: { alias: '' } }],
+  }))
+  const row = {
+    id: 'turn', status: 'completed', last_seq: 3, generation: 1, question: '起点',
+    model_profile_id: 'model-a', lookup: true, tools: [], usage: [], interrupted: [], questions: [],
+    turns: [{ id: 'turn', question: '起点', reply: '归航', directions: [] }],
+    draft: { 书名: '渡口', 题材: '悬疑' }, locked: [] as string[], partial: '',
+  }
+  await page.route('**/api/v1/connections', (r) => r.fulfill({ json: { items: connections } }))
+  await page.route('**/api/v1/projects/nav-book', (r) => r.fulfill({ json: {
+    id: 'nav-book', main_branch_id: 'home', title: '渡口', language: 'zh-Hans', external_allowed: true,
+  } }))
+  await page.route(turnUrl, (r) => r.fulfill({ json: row }))
+  await page.route('**/api/v1/me/book-discussions/context/preview', (r) =>
+    r.fulfill({ json: { context_hash: 'fixture', turns: [], draft: {}, summary: '' } }))
+  await page.route(summaryUrl, (r) => r.fulfill({ status: 401, json: { code: 'session_expired' } }))
+  return { connections, row }
+}
+
+async function lockAndReturn(page: Page) {
+  if (await page.getByRole('dialog').isVisible()) {
+    // 打开的模态框会阻挡顶栏，模拟同一会话失效事件。
+    await page.evaluate(() => window.dispatchEvent(new Event('expired')))
+  } else await button(page, '任务').click()
+  await expect(button(page, '登录')).toBeVisible()
+  await signBackIn(page)
+}
+
+const currentChat = '/new?mode=dialogue&discussion=turn'
+const bookChat = '/new?mode=dialogue&book=nav-book'
+
+const plansUrl = '**/api/v1/projects/nav-book/branches/home/outline-proposals'
+
+async function wizardFixture(page: Page) {
+  await planningFixture(page)
+  const book = {
+    id: 'nav-book', main_branch_id: 'home', title: '渡口', language: 'zh-Hans',
+    genre: '悬疑', synopsis: '旧船', external_allowed: true,
+  }
+  const guide = {
+    step: 0, fields: { 一句话灵感: '渡口的灯', 目标读者: '读者甲', 核心卖点与方向: '寻人' },
+    locked: [] as string[],
+  }
+  const item = {
+    id: 'nav-guide', lock_version: 1, mode: 'wizard', status: 'pending',
+    proposal: { title: '渡口 · 引导策划', guide },
+  }
+  await page.route('**/api/v1/projects/nav-book', (r) => r.fulfill({ json: book }))
+  await page.route(plansUrl + '?*', (r) =>
+    r.fulfill({ json: { items: [item], next_cursor: null } }))
+  await page.route(plansUrl, (r) => r.fulfill({ json: item }))
+  return { book, guide }
+}
+
+test('锁定恢复 · 只改对话设置时显示最新作品资料，保存时沿用最新引导内容', async ({ page }) => {
+  const { book, guide } = await wizardFixture(page)
+  await page.goto(bookChat)
+  const model = page.getByLabel('策划模型')
+  await model.selectOption('model-b')
+  await button(page, '任务').click()
+  await expect(button(page, '登录')).toBeVisible()
+  Object.assign(book, { title: '海风', genre: '奇幻', language: 'en', synopsis: '新船' })
+  guide.step = 1
+  guide.fields.一句话灵感 = '海风中的灯'
+  guide.locked = ['一句话灵感']
+  await signBackIn(page)
+  await expect(model).toHaveValue('model-b')
+  await button(page, '自由创作').click()
+  await expect(page.getByLabel('书名', { exact: true })).toHaveValue('海风')
+  await expect(page.getByLabel('题材', { exact: true })).toHaveValue('奇幻')
+  await expect(page.getByLabel('创作语言')).toHaveValue('en')
+  await expect(page.getByLabel('作品简介')).toHaveValue('新船')
+  await button(page, '引导策划').click()
+  await expect(page.getByText('已保存', { exact: true })).toBeVisible()
+  await expect(page.getByText('海风中的灯', { exact: true })).toBeVisible()
+  await page.getByLabel('目标读者', { exact: true }).fill('读者乙')
+  const request = page.waitForRequest(plansUrl)
+  await button(page, '保存并退出').click()
+  expect((await request).postDataJSON()).toEqual({
+    mode: 'wizard', title: '海风 · 引导策划',
+    guide: { ...guide, fields: { ...guide.fields, 目标读者: '读者乙' } },
+  })
+})
+
+test('锁定恢复 · 引导合并本页删除、字段、锁定和步骤，保留远端其他修改', async ({ page }) => {
+  const { guide } = await wizardFixture(page)
+  await page.goto('/new?book=nav-book')
+  await page.getByLabel('一句话灵感', { exact: true }).fill('桥下的灯')
+  await button(page, '锁定一句话灵感').click()
+  await button(page, '下一步').click()
+  const direction = page.getByLabel('核心卖点与方向', { exact: true })
+  await direction.clear()
+  guide.fields.目标读者 = '读者乙'
+  guide.locked = ['目标读者']
+  Object.assign(guide.fields, { 主角与目标: '水手' })
+  await lockAndReturn(page)
+  await expect(direction).toHaveValue('')
+  await expect(page.getByText('尚未保存', { exact: true })).toBeVisible()
+  const reader = page.getByLabel('目标读者', { exact: true })
+  await expect(reader).toHaveValue('读者乙')
+  await expect(reader).not.toBeEditable()
+  const request = page.waitForRequest(plansUrl)
+  await button(page, '保存并退出').click()
+  const saved = (await request).postDataJSON().guide
+  expect(saved.step).toBe(1)
+  expect(saved.fields).toEqual({ 一句话灵感: '桥下的灯', 目标读者: '读者乙', 主角与目标: '水手' })
+  expect(saved.locked.sort()).toEqual(['一句话灵感', '目标读者'].sort())
+})
+
+for (const local of [false, true]) {
+  test('锁定恢复 · 引导只锁定而服务器删除文字时选择' + (local ? '本页' : '服务器') + '版本', async ({ page }) => {
+    const { guide } = await wizardFixture(page)
+    await page.goto('/new?book=nav-book')
+    const field = page.getByLabel('一句话灵感', { exact: true })
+    await button(page, '锁定一句话灵感').click()
+    await button(page, '任务').click()
+    await expect(button(page, '登录')).toBeVisible()
+    Reflect.deleteProperty(guide.fields, '一句话灵感')
+    guide.fields.目标读者 = '读者乙'
+    const prompts: string[] = []
+    page.once('dialog', async (dialog) => {
+      prompts.push(dialog.message())
+      if (local) await dialog.accept()
+      else await dialog.dismiss()
+    })
+    await signBackIn(page)
+    await expect(field).toHaveValue(local ? '渡口的灯' : '')
+    expect(prompts).toEqual([expect.stringContaining('一句话灵感')])
+    await expect(field).toBeEditable({ editable: !local })
+    await expect(page.getByText(local ? '尚未保存' : '已保存', { exact: true })).toBeVisible()
+    const writes: unknown[] = []
+    await page.route(plansUrl, (route) => {
+      writes.push(route.request().postDataJSON().guide)
+      return route.fallback()
+    })
+    await button(page, '保存并退出').click()
+    await expect(page).toHaveURL('/')
+    expect(writes).toEqual(local ? [{
+      step: 0, fields: { ...guide.fields, 一句话灵感: '渡口的灯' }, locked: ['一句话灵感'],
+    }] : [])
+  })
+
+  test('锁定恢复 · 引导同字段冲突时选择' + (local ? '本页' : '服务器') + '版本', async ({ page }) => {
+    const { guide } = await wizardFixture(page)
+    await page.goto('/new?book=nav-book')
+    const field = page.getByLabel('一句话灵感', { exact: true })
+    await field.fill('桥下的灯')
+    guide.fields.一句话灵感 = '船上的灯'
+    const prompts: string[] = []
+    page.once('dialog', async (dialog) => {
+      prompts.push(dialog.message())
+      if (local) await dialog.accept()
+      else await dialog.dismiss()
+    })
+    await lockAndReturn(page)
+    await expect(field).toHaveValue(local ? '桥下的灯' : '船上的灯')
+    expect(prompts).toEqual([expect.stringContaining('一句话灵感')])
+    await expect(page.getByText(local ? '尚未保存' : '已保存', { exact: true })).toBeVisible()
+    await field.fill('船上的灯')
+    await expect(page.getByText('已保存', { exact: true })).toBeVisible()
+  })
+}
+
+test('锁定恢复 · 下一轮保留选定模型、关闭检索和压缩选项', async ({ page }) => {
+  await planningFixture(page)
+  await page.goto(currentChat)
+  await setNextTurn(page)
+  await page.getByLabel('本轮问题').fill('谁在等船？')
+  const loading = await holdResponse(page, '**/api/v1/connections')
+  await lockAndReturn(page)
+  await loading.finish()
+  await expect(page.getByLabel('本轮问题')).toHaveValue('谁在等船？')
+  await expect(button(page, '模型与上下文')).toContainText('模型b')
+  await expect(button(page, '发送')).toBeEnabled()
+  await verifyNextTurn(page, '谁在等船？')
+})
+
+for (const change of ['模型换版', '地址换版', '撤权', '删除']) {
+  test('锁定恢复 · ' + change + '后必须重新选择模型', async ({ page }) => {
+    const { connections } = await planningFixture(page)
+    await page.goto(bookChat)
+    const model = page.getByLabel('策划模型')
+    await model.selectOption('model-b')
+    await page.getByLabel('本轮问题').fill('谁来掌舵？')
+    if (change === '模型换版') connections[1].profiles[0].lock_version++
+    if (change === '地址换版') connections[1].authorized_version = ++connections[1].endpoint_version
+    if (change === '撤权') connections[1].authorized_version = 0
+    if (change === '删除') connections.pop()
+    await lockAndReturn(page)
+    await expect(page.getByLabel('本轮问题')).toHaveValue('谁来掌舵？')
+    await expect(page.getByText(/请重新选择策划模型/).first()).toBeVisible()
+    await expect(button(page, '发送')).toBeDisabled()
+    await button(page, '刷新模型').click()
+    await expect(model).toHaveValue('')
+    await model.selectOption('model-a')
+    await expect(button(page, '发送')).toBeEnabled()
+  })
+}
+
+for (const [action, url, path, field, submit] of [
+  ['建书', '/new', 'projects', '书名', '保存并退出'],
+  ['引导', '/new?book=nav-book', 'projects/nav-book/branches/home/outline-proposals', '一句话灵感', '保存并退出'],
+  ['新书讨论', '/new?mode=dialogue', 'me/book-discussions', '本轮问题', '发送'],
+  ['已有作品讨论', bookChat, 'projects/nav-book/branches/home/outline-proposals', '本轮问题', '发送'],
+  ['核对建书', currentChat, 'me/book-discussions/turn/confirm', '书名', '确认创建作品'],
+]) {
+  test('锁定恢复 · ' + action + '丢回执后只在手动重试相同内容时复用键', async ({ page }) => {
+    await planningFixture(page)
+    const attempts: { key?: string; body: string | null }[] = []
+    await page.route('**/api/v1/' + path, (r) => {
+      if (r.request().method() !== 'POST') return r.fallback()
+      attempts.push({ key: r.request().headers()['idempotency-key'], body: r.request().postData() })
+      return r.fulfill({ status: 503, json: { message: '模拟回执丢失' } })
+    })
+    await page.goto(url)
+    if (action === '核对建书') await button(page, '核对作品信息').click()
+    const input = page.getByLabel(field, { exact: true })
+    await input.fill('归航')
+    if (field === '本轮问题' && url === bookChat) await page.getByLabel('策划模型').selectOption('model-b')
+    async function attempt(n: number) {
+      await button(page, submit).click()
+      await expect(page.getByText('模拟回执丢失')).toBeVisible()
+      expect(attempts).toHaveLength(n)
+    }
+    await attempt(1)
+    await lockAndReturn(page)
+    if (action === '核对建书') await button(page, '核对作品信息').click()
+    await expect(input).toHaveValue('归航')
+    expect(attempts).toHaveLength(1)
+    await attempt(2)
+    expect(Boolean(attempts[0].key)).toBe(true)
+    expect(attempts[0].body === attempts[1].body).toBe(true)
+    expect(attempts[0].key === attempts[1].key).toBe(true)
+    await input.fill('另一个港口')
+    await attempt(3)
+    expect(attempts[0].key === attempts[2].key).toBe(false)
+  })
+}
+
+test('锁定恢复 · 正在运行时只输入追问，保留服务器刚生成的草案和锁定项', async ({ page }) => {
+  const { row } = await planningFixture(page)
+  row.status = 'running'
+  await page.goto(currentChat)
+  await expect(button(page, '停止生成')).toBeVisible()
+  await page.getByLabel('本轮问题').fill('下一轮')
+  await button(page, '任务').click()
+  await expect(button(page, '登录')).toBeVisible()
+  row.status = 'completed'
+  row.draft.书名 = '海风'
+  row.locked = ['书名']
+  await signBackIn(page)
+  await expect(page.getByLabel('本轮问题')).toHaveValue('下一轮')
+  await button(page, '策划草案').click()
+  await expect(page.getByLabel('书名', { exact: true })).toHaveValue('海风')
+  await expect(button(page, '解锁书名')).toBeVisible()
+})
+
+test('锁定恢复 · 草案按字段合并，同一字段冲突时作者可保留新版', async ({ page }) => {
+  const { row } = await planningFixture(page)
+  await page.goto(currentChat)
+  await button(page, '策划草案').click()
+  await page.getByLabel('书名', { exact: true }).fill('本地书名')
+  await page.getByLabel('题材', { exact: true }).fill('奇幻')
+  await button(page, '锁定题材').click()
+  await button(page, '关闭').click()
+  row.draft.书名 = '新书名'
+  let prompted = false
+  page.once('dialog', (dialog) => {
+    prompted = dialog.message().includes('书名')
+    return dialog.dismiss()
+  })
+  await lockAndReturn(page)
+  await button(page, '策划草案').click()
+  expect(prompted).toBe(true)
+  await expect(page.getByLabel('书名', { exact: true })).toHaveValue('新书名')
+  await expect(page.getByLabel('题材', { exact: true })).toHaveValue('奇幻')
+  await expect(button(page, '解锁题材')).toBeVisible()
+})
+
+for (const state of ['未变化', '模型换版', '连接换版', '撤权']) {
+  test('锁定恢复 · 已有模型配置弹窗' + state, async ({ page }) => {
+    const { connections } = await planningFixture(page)
+    await page.goto('/models')
+    await page.getByRole('button', { name: /连接b/ }).click()
+    await button(page, '模型配置').click()
+    const dialog = page.getByRole('dialog', { name: /模型b/ })
+    const alias = dialog.getByLabel('别名', { exact: true })
+    await alias.fill('夜航')
+    if (state === '连接换版') connections[1].lock_version++
+    if (state === '模型换版') connections[1].profiles[0].lock_version++
+    if (state === '撤权') connections[1].authorized_version = 0
+    await lockAndReturn(page)
+    await expect(page.getByRole('heading', { name: '连接b' })).toBeVisible()
+    if (state === '未变化') {
+      await expect(alias).toHaveValue('夜航')
+      page.once('dialog', (d) => d.dismiss())
+      await button(page, '取消').click()
+      await expect(alias).toHaveValue('夜航')
+    } else {
+      await expect(dialog).toHaveCount(0)
+      await expect(page.getByText(/未恢复.*模型配置/)).toBeVisible()
+    }
+  })
+}
+
+test('锁定恢复 · 重新登录时详情暂不可读，手动刷新后恢复原轮输入和模型', async ({ page }) => {
+  await planningFixture(page)
+  await page.goto(currentChat)
+  await button(page, '模型与上下文').click()
+  await page.getByLabel('策划模型').selectOption('model-b')
+  await button(page, '关闭').click()
+  await page.getByLabel('本轮问题').fill('哪艘船先来？')
+  await page.route(turnUrl, (r) =>
+    r.fulfill({ status: 503, json: { message: '读取暂时失败' } }), { times: 1 })
+  await lockAndReturn(page)
+  await expect(page.getByText('读取暂时失败')).toBeVisible()
+  const input = page.getByLabel('本轮问题')
+  await expect(input).toHaveValue('哪艘船先来？')
+  await input.fill('哪艘船最后到？')
+  await button(page, '刷新进度').click()
+  await expect(button(page, '核对作品信息')).toBeVisible()
+  await expect(input).toHaveValue('哪艘船最后到？')
+  await expect(button(page, '模型与上下文')).toContainText('模型b')
+})
+
+test('锁定恢复 · 逆序锁定多个字段后手动重试仍是同一个请求', async ({ page }) => {
+  await planningFixture(page)
+  const keys: string[] = []
+  await page.route('**/api/v1/me/book-discussions', (r) => {
+    keys.push(r.request().headers()['idempotency-key'])
+    return r.fulfill({ status: 503, json: { message: '模拟回执丢失' } })
+  })
+  await page.goto(currentChat)
+  await page.getByLabel('本轮问题').fill('海岛')
+  await button(page, '策划草案').click()
+  await button(page, '锁定题材').click()
+  await button(page, '锁定书名').click()
+  await button(page, '关闭').click()
+  await button(page, '发送').click()
+  await expect(page.getByText('模拟回执丢失')).toBeVisible()
+  await lockAndReturn(page)
+  await button(page, '发送').click()
+  await expect(page.getByText('模拟回执丢失')).toBeVisible()
+  expect(keys).toHaveLength(2)
+  expect(!!keys[0] && keys[0] === keys[1]).toBe(true)
+})
+
+test('锁定恢复 · 相同书名的未确认请求按作者隔离', async ({ page }) => {
+  await planningFixture(page)
+  const keys: string[] = []
+  await page.route('**/api/v1/projects', (r) => {
+    if (r.request().method() !== 'POST') return r.fallback()
+    keys.push(r.request().headers()['idempotency-key'])
+    return r.fulfill({ status: 503, json: { message: '模拟回执丢失' } })
+  })
+  await page.goto('/new')
+  const title = page.getByLabel('书名', { exact: true })
+  async function submit() {
+    await button(page, '保存并退出').click()
+    await expect(page.getByText('模拟回执丢失')).toBeVisible()
+    await button(page, '任务').click()
+    await expect(button(page, '登录')).toBeVisible()
+  }
+  await title.fill('月色')
+  await submit()
+  await signBackIn(page, 'other')
+  await expect(title).toHaveValue('')
+  await title.fill('月色')
+  await submit()
+  await signBackIn(page)
+  await expect(title).toHaveValue('月色')
+  await submit()
+  expect(keys).toHaveLength(3)
+  expect(!!keys[0] && keys[0] !== keys[1] && keys[0] === keys[2]).toBe(true)
+})
+
+test('锁定恢复 · 已有作品的参考换版后须重新确认引用', async ({ page }) => {
+  await planningFixture(page)
+  const item = {
+    id: 'nav-plan', lock_version: 1, mode: 'free', status: 'pending',
+    proposal: { title: '渡口', body: '旧参考' },
+  }
+  await page.route('**/api/v1/projects/nav-book/branches/home/outline-proposals?*', (r) =>
+    r.fulfill({ json: { items: [item], next_cursor: null } }))
+  await page.goto(bookChat)
+  const ref = page.getByLabel('本轮参考')
+  await ref.selectOption('nav-plan')
+  await page.getByLabel('本轮问题').fill('谁是收信人？')
+  item.lock_version++
+  item.proposal.body = '新参考'
+  await lockAndReturn(page)
+  await expect(page.getByLabel('本轮问题')).toHaveValue('谁是收信人？')
+  await expect(page.getByText(/原参考已变化/)).toBeVisible()
+  await expect(button(page, '发送')).toBeDisabled()
+  await ref.selectOption('nav-plan')
+  await expect(button(page, '发送')).toBeEnabled()
+})
+
+async function planningSessions(page: Page, second = false) {
+  const fixture = await planningFixture(page)
+  const item = { id: 'turn', title: '渡口对话', status: 'completed', question: '起点' }
+  const items = [item]
+  if (second) {
+    items.push({ ...item, id: 'boat', title: '船票对话' })
+    await page.route('**/api/v1/me/book-discussions/boat', (r) =>
+      r.fulfill({ json: { ...fixture.row, id: 'boat' } }))
+  }
+  await page.route('**/api/v1/me/book-discussions?*', (r) =>
+    r.fulfill({ json: { items, next_cursor: null } }))
+  await page.goto(currentChat)
+  await expect(button(page, '核对作品信息')).toBeVisible()
+  return fixture
+}
+
+async function setNextTurn(page: Page) {
+  await button(page, '模型与上下文').click()
+  await page.getByLabel('策划模型').selectOption('model-b')
+  await page.getByLabel('允许检索本段问答和草案').uncheck()
+  await button(page, '压缩上下文').click()
+  await button(page, '关闭').click()
+}
+
+async function verifyNextTurn(page: Page, question: string) {
+  await page.route('**/api/v1/me/book-discussions', (r) => r.fulfill({ status: 503, json: {} }))
+  const request = page.waitForRequest('**/api/v1/me/book-discussions')
+  await button(page, '发送').click()
+  const submission = await request
+  expect(submission.method()).toBe('POST')
+  expect(submission.postDataJSON()).toMatchObject({
+    question, previous_id: 'turn', model_profile_id: 'model-b',
+    endpoint_version: 2, profile_version: 4, tools: false, compact: true,
+  })
+}
+
+test('策划切换 · 详情 503 后刷新只初始化一次，发送使用本轮设置', async ({ page }) => {
+  await planningSessions(page)
+  await setNextTurn(page)
+  const input = page.getByLabel('本轮问题')
+  await input.fill('谁在等船？')
+  await button(page, '另开对话').click()
+  await expect(input).toHaveValue('')
+  await page.route(turnUrl, (r) =>
+    r.fulfill({ status: 503, json: { message: '暂时无法读取' } }), { times: 1 })
+  await button(page, '渡口对话').click()
+  await expect(page.getByText('暂时无法读取')).toBeVisible()
+  await expect(input).toHaveValue('谁在等船？')
+  await input.fill('谁在桥下等船？')
+  await button(page, '刷新进度').click()
+  await verifyNextTurn(page, '谁在桥下等船？')
+})
+
+test('策划切换 · 详情请求中锁定，重登后保留两段独立输入并忽略迟到响应', async ({ page }) => {
+  await planningSessions(page)
+  await setNextTurn(page)
+  const input = page.getByLabel('本轮问题')
+  await input.fill('谁在等船？')
+  await button(page, '另开对话').click()
+  await input.fill('新对话的开头')
+  const pending = await holdResponse(page, turnUrl)
+  await button(page, '渡口对话').click()
+  await pending.requested
+  await lockAndReturn(page)
+  await expect(button(page, '核对作品信息')).toBeVisible()
+  await pending.finish()
+  await expect(input).toHaveValue('谁在等船？')
+  await expect(button(page, '模型与上下文')).toContainText('模型b')
+  await button(page, '另开对话').click()
+  await expect(input).toHaveValue('新对话的开头')
+})
+
+test('策划切换 · 已删除目标返回 404 时保留新对话自己的输入', async ({ page }) => {
+  await planningSessions(page)
+  const input = page.getByLabel('本轮问题')
+  await input.fill('旧对话的追问')
+  await button(page, '另开对话').click()
+  await input.fill('新对话的开头')
+  await page.route(turnUrl, (r) => r.fulfill({ status: 404, json: {} }))
+  await button(page, '渡口对话').click()
+  await expect(page.getByText(/这段对话已删除或无法访问/)).toBeVisible()
+  await expect(input).toHaveValue('新对话的开头')
+  await expect(page).toHaveURL('/new?mode=dialogue')
+  await lockAndReturn(page)
+  await expect(input).toHaveValue('新对话的开头')
+  await input.clear()
+  const prompts: string[] = []
+  page.on('dialog', async (dialog) => {
+    prompts.push(dialog.message())
+    await dialog.accept()
+  })
+  await page.getByRole('link', { name: '返回书架' }).click()
+  await expect(page).toHaveURL('/')
+  expect(prompts).toEqual([])
+})
+
+test('策划切换 · 404 只清除已删除目标的暂存，其他对话仍可继续编辑', async ({ page }) => {
+  await planningSessions(page, true)
+  const input = page.getByLabel('本轮问题')
+  await input.fill('旧对话的追问')
+  await button(page, '船票对话').click()
+  await input.fill('谁买了船票？')
+  await button(page, '另开对话').click()
+  const deleted = button(page, '渡口对话')
+  const other = button(page, '船票对话')
+  await expect(deleted).toContainText('有草稿')
+  await page.route(turnUrl, (r) => r.fulfill({ status: 404, json: {} }))
+  await deleted.click()
+  await expect(page.getByText(/这段对话已删除或无法访问/)).toBeVisible()
+  await expect(deleted).not.toContainText('有草稿')
+  await expect(other).toContainText('有草稿')
+  await lockAndReturn(page)
+  await other.click()
+  await expect(input).toHaveValue('谁买了船票？')
+})
+
+test('策划切换 · 只调整本轮设置后任务 401，重登不需要预先输入问题', async ({ page }) => {
+  await planningSessions(page)
+  await setNextTurn(page)
+  await lockAndReturn(page)
+  await expect(button(page, '核对作品信息')).toBeVisible()
+  await expect(button(page, '发送')).toBeDisabled()
+  await page.getByLabel('本轮问题').fill('渡口的灯还亮吗？')
+  await verifyNextTurn(page, '渡口的灯还亮吗？')
+})
+
+test('策划切换 · 已有作品只调整模型与参考，重登保留选项且空问题不可提交', async ({ page }) => {
+  await planningFixture(page)
+  const item = {
+    id: 'nav-plan', lock_version: 1, mode: 'free', status: 'pending',
+    proposal: { title: '渡口', body: '船票' },
+  }
+  await page.route('**/api/v1/projects/nav-book/branches/home/outline-proposals?*', (r) =>
+    r.fulfill({ json: { items: [item], next_cursor: null } }))
+  await page.goto(bookChat)
+  const model = page.getByLabel('策划模型')
+  const reference = page.getByLabel('本轮参考')
+  await model.selectOption('model-b')
+  await reference.selectOption('nav-plan')
+  await lockAndReturn(page)
+  await expect(model).toHaveValue('model-b')
+  await expect(reference).toHaveValue('nav-plan')
+  await expect(button(page, '预览')).toBeDisabled()
+  await expect(button(page, '发送')).toBeDisabled()
+})
+
+test('策划切换 · 详情 ID 不符时不可发送，重新读取再恢复本轮配置', async ({ page }) => {
+  const { row } = await planningSessions(page)
+  await setNextTurn(page)
+  await button(page, '另开对话').click()
+  await page.route(turnUrl, (r) => r.fulfill({ json: { ...row, id: 'other-turn' } }), { times: 1 })
+  await button(page, '渡口对话').click()
+  await expect(page.getByText(/对话与请求不一致/)).toBeVisible()
+  await page.getByLabel('本轮问题').fill('岸边是谁？')
+  await expect(button(page, '发送')).toBeDisabled()
+  await button(page, '刷新进度').click()
+  await verifyNextTurn(page, '岸边是谁？')
+})
+
+test('策划切换 · 读取失败期间改问题再锁定，模型已换版须重选且保持检索范围', async ({ page }) => {
+  const { connections } = await planningSessions(page)
+  await setNextTurn(page)
+  const input = page.getByLabel('本轮问题')
+  await input.fill('南岸')
+  await button(page, '另开对话').click()
+  await page.route(turnUrl, (r) =>
+    r.fulfill({ status: 503, json: { message: '暂时无法读取' } }), { times: 1 })
+  await button(page, '渡口对话').click()
+  await expect(page.getByText('暂时无法读取')).toBeVisible()
+  await input.fill('北岸')
+  connections[1].profiles[0].lock_version++
+  await lockAndReturn(page)
+  await expect(input).toHaveValue('北岸')
+  await expect(page.getByText(/请重新选择策划模型/)).toBeVisible()
+  await expect(button(page, '发送')).toBeDisabled()
+  await button(page, '模型与上下文').click()
+  await expect(page.getByLabel('策划模型')).toHaveValue('')
+  await expect(page.getByLabel('允许检索本段问答和草案')).not.toBeChecked()
+  await expect(button(page, '取消本次压缩')).toBeVisible()
+})
+
+test('策划切换 · 从自由创作切换后仅选模型，锁定后回到 AI 对话', async ({ page }) => {
+  await planningFixture(page)
+  await page.goto('/new')
+  await button(page, 'AI 对话').click()
+  await button(page, '模型与上下文').click()
+  await page.getByLabel('策划模型').selectOption('model-b')
+  await button(page, '关闭').click()
+  await lockAndReturn(page)
+  await expect(button(page, 'AI 对话')).toHaveAttribute('aria-pressed', 'true')
+  await expect(button(page, '模型与上下文')).toContainText('模型b')
+  await expect(button(page, '发送')).toBeDisabled()
+})
+
+for (const option of ['检索', '压缩']) {
+  test('策划切换 · 只改' + option + '后重登保留选项', async ({ page }) => {
+    await planningSessions(page)
+    await button(page, '模型与上下文').click()
+    const lookup = page.getByLabel('允许检索本段问答和草案')
+    if (option === '检索') await lookup.uncheck()
+    else await button(page, '压缩上下文').click()
+    await button(page, '关闭').click()
+    await lockAndReturn(page)
+    await button(page, '模型与上下文').click()
+    await expect(lookup).toBeChecked({ checked: option !== '检索' })
+    await expect(button(page, option === '压缩' ? '取消本次压缩' : '压缩上下文')).toBeVisible()
+  })
+}
+
+test('策划切换 · 仅引用已有作品的回答，锁定后恢复引用，不恢复外发勾选', async ({ page }) => {
+  await planningFixture(page)
+  await page.route('**/api/v1/projects/nav-book', (r) => r.fulfill({ json: {
+    id: 'nav-book', main_branch_id: 'home', title: '渡口', language: 'zh-Hans', external_allowed: false,
+  } }))
+  const item = {
+    id: 'nav-answer', lock_version: 1, mode: 'dialogue', status: 'pending',
+    proposal: { title: '海潮', body: '退潮时', direction: 1, question: '几点出发？' },
+  }
+  await page.route('**/api/v1/projects/nav-book/branches/home/outline-proposals?*', (r) =>
+    r.fulfill({ json: { items: [item], next_cursor: null } }))
+  await page.goto(bookChat)
+  await button(page, '引用海潮').click()
+  const consent = page.getByLabel('允许本书使用外部模型')
+  await consent.check()
+  await lockAndReturn(page)
+  await expect(page.getByLabel('本轮参考')).toHaveValue('nav-answer')
+  await expect(consent).not.toBeChecked()
+  await page.getByLabel('本轮问题').fill('哪天退潮？')
+  await expect(button(page, '发送')).toBeDisabled()
+})

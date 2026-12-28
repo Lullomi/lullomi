@@ -1262,6 +1262,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/me/running-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Running Tasks */
+        get: operations["domains_tasks_running_tasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/me/notifications": {
         parameters: {
             query?: never;
@@ -6783,6 +6800,16 @@ export interface components {
             items: components["schemas"]["TraceEntry"][];
             next_cursor: number | null;
         };
+        RunningTask: {
+            /** Format: uuid */
+            id: string;
+            kind: string;
+            source_title: string | null;
+            chapter_title: string | null;
+        };
+        RunningTasks: {
+            items: components["schemas"]["RunningTask"][];
+        };
         NotificationInfo: {
             /** Format: uuid */
             id: string;
@@ -11498,6 +11525,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Draft"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    domains_tasks_running_tasks: {
+        parameters: {
+            query: {
+                expected_author_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunningTasks"];
                 };
             };
             /** @description 业务错误 */

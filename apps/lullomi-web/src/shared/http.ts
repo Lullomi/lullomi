@@ -20,7 +20,12 @@ if(method!=='GET'){
  if(body!==undefined && !(body instanceof FormData))headers.set('Content-Type','application/json')
 }
 const response=await fetch(prefix+path,{method,headers,signal,cache:'no-store',credentials:'same-origin',body:body instanceof FormData?body:JSON.stringify(body)})
-if(!response.ok){const error=await response.json().catch(()=>({}));if(error.code==='csrf_failed')csrf='';if(response.status===401 && !path.startsWith('/auth/')&&path!=='/me')window.dispatchEvent(new Event('expired'));
+if(!response.ok){
+ const error=await response.json().catch(()=>({}))
+ signal?.throwIfAborted()
+ if(error.code==='csrf_failed')csrf=''
+ const expired = response.status===401 || (response.status===409 && error.code==='session_changed')
+ if(expired && !path.startsWith('/auth/') && path!=='/me')window.dispatchEvent(new Event('expired'))
  const registrationConflict=path==='/auth/register' && error.code==='conflict'
  const detail=registrationConflict?'记录已存在，请检查名称或邮箱':labels[error.code]||error.message
  throw new Problem(response.status,error.code,detail||'服务暂时不可用，请稍后重试')
