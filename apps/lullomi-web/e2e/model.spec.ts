@@ -101,8 +101,11 @@ const server=createServer(async(req,res)=>{
   ])
  }
  else if(input.dimensions && input.text==='第二段。' && waitForReading){
+  res.writeHead(200, {'Content-Type': 'text/event-stream'})
+  res.write('data: '+JSON.stringify({choices:[{delta:{content:'['}}]})+'\n\n')
   await waitForReading
-  answer='[]'
+  res.end('data: '+JSON.stringify({choices:[{delta:{content:']'}}]})+'\n\ndata: [DONE]\n\n')
+  return
  }
  else if(input.dimensions && input.text?.includes('🌊'))answer=JSON.stringify([
   {dimension:'文风',claim:'第一次出现灯影',quote:'灯影。',kind:'observation'},
@@ -366,6 +369,48 @@ async function studyCapture(p: Page, name: string) {
     await p.screenshot({ path: process.env.LULLOMI_CAPTURE + '/' + name + '.png', fullPage: true })
 }
 
+test('拆书暂停时等待在途请求结束，自动恢复继续按钮', async ({ page: p }) => {
+  let release!: () => void
+  waitForReading = new Promise<void>((resolve) => { release = resolve })
+  try {
+    await p.goto('/study')
+    await p.locator('input[type=file]').setInputFiles({
+      ...source, buffer: Buffer.from('第一章 夜\n第二段。\n第二章 海\n白帆靠岸。'),
+    })
+    await button(p, '预览拆书范围').click()
+    await button(p, '确认并开始拆书').click()
+    await expect(p.getByText(/已收到 1 个字符/)).toBeVisible({ timeout: 12000 })
+    const history = p.waitForResponse((response) =>
+      /\/studies\/[^/]+\/runs(?:\?|$)/.test(response.url()) && response.request().method() === 'GET',
+    )
+    await button(p, '暂停任务').click()
+    await history
+    await expect(p.getByText(/正在等待已发送的请求结束/)).toBeVisible()
+    await expect(button(p, '继续拆书')).toHaveCount(0)
+    // 先等一次状态刷新，再放行结束帧。轮询不能重新加载历史和部分报告。
+    const historyReads: string[] = []
+    p.on('request', (request) => {
+      if (request.method() === 'GET' && /\/runs(?:\?|$)|\/report(?:\?|$)/.test(request.url()))
+        historyReads.push(request.url())
+    })
+    await p.waitForResponse((response) =>
+      /\/studies\/[^/]+\/runs\/[^/?]+$/.test(response.url()) && response.request().method() === 'GET',
+    )
+    expect(calls).toHaveLength(2)
+    release()
+    waitForReading = undefined
+    await expect(button(p, '继续拆书')).toBeEnabled({ timeout: 10000 })
+    expect(historyReads).toEqual([])
+    expect(calls).toHaveLength(2)
+    await button(p, '继续拆书').click()
+    await expect(p.getByRole('heading', { name: '拆书报告' })).toBeVisible({ timeout: 12000 })
+    expect(calls).toHaveLength(4)
+  } finally {
+    release()
+    waitForReading = undefined
+  }
+})
+
 test('逐章先读、失败缺口、手动重试和旧代次互不覆盖', async ({ page: p }) => {
   let release!: () => void
   waitForReading = new Promise<void>((resolve) => {
@@ -382,12 +427,14 @@ test('逐章先读、失败缺口、手动重试和旧代次互不覆盖', async
     await button(p, '预览拆书范围').click()
     await expect(p.getByRole('dialog')).toContainText('原文 9 个字符')
     await button(p, '确认并开始拆书').click()
+    await expect(p.getByText(/第 2 章.*第 1 片.*已收到 1 个字符/)).toBeVisible({ timeout: 12000 })
     await button(p, '先读已完成片段').click({ timeout: 12000 })
     await expect(p.getByRole('region', { name: '阶段结果' })).toContainText('白帆靠岸。')
     await expect(button(p, '导出报告')).toHaveCount(0)
     await studyCapture(p, 'study-live')
     release()
     await expect(p.getByRole('heading', { name: '部分报告' })).toBeVisible({ timeout: 12000 })
+    await expect(p.getByText(/模型未返回可用的拆书发现/)).toBeVisible()
     await expect(p.getByText(/第二章 告别.*第 1 片/)).toBeVisible()
     expect(calls).toHaveLength(3)
     waitForReading = undefined

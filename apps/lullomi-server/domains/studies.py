@@ -4,7 +4,7 @@ from typing import Literal
 from uuid import UUID, uuid4, uuid5
 
 from django.core import signing
-from django.db.models import Count
+from django.db.models import Count, OuterRef, Subquery
 from django.db.models.functions import Length
 from ninja import File, Status, UploadedFile
 from pydantic import Field
@@ -434,11 +434,54 @@ def state(request, study_id: UUID, run_id: UUID):
     base = {"owner_id": r.owner_id, "study_id": r.study_id, "version_id": r.version_id}
     keys = active(m.StudySelection, **base, run_id=r.id).values("chapter_key")
     chapters = active(m.StudyChapter, **base, chapter_key__in=keys).order_by("ordinal")
-    return summary(one(m.Task, owner_id=r.owner_id, study_id=r.study_id, id=r.task_id)) | {
+    # 在同一条查询中读取状态和游标，避免跳过刚提交的排队或状态事件。
+    latest = active(m.TaskEvent, owner_id=r.owner_id, task_id=OuterRef("pk")).order_by("-seq")
+    task = ensure(
+        active(m.Task, owner_id=r.owner_id, study_id=r.study_id, id=r.task_id)
+        .annotate(last_seq=Subquery(latest.values("seq")[:1]))
+        .first()
+    )
+    awaiting = (
+        task.status == "paused"
+        and active(
+            m.ModelCall,
+            owner_id=r.owner_id,
+            status="running",
+            node_run_id__in=active(
+                m.NodeRun,
+                task_id=task.id,
+                generation=task.generation,
+                status="running",
+                lease_until__gt=engine.now(),
+            ).values("id"),
+        ).exists()
+    )
+    result = summary(task, last_seq=task.last_seq or 0)
+    items = list(
+        active(m.StudyItem, **base, run_id=r.id).values("chapter_key", "part_no", "status")
+    )
+    received = 0
+    if task.status == "running":
+        latest_event = (
+            active(m.TaskEvent, owner_id=r.owner_id, task_id=task.id, generation=task.generation)
+            .filter(seq__lte=result["last_seq"], kind__startswith="study_part_")
+            .order_by("-seq")
+            .first()
+        )
+        if latest_event and latest_event.kind == "study_part_receiving":
+            data = json.loads(latest_event.payload_ref)
+            if any(
+                row["status"] == "running"
+                and str(row["chapter_key"]) == data.get("chapter_key")
+                and row["part_no"] == data.get("part_no")
+                for row in items
+            ):
+                received = data["characters"]
+    return result | {
+        "awaiting_response": awaiting,
+        "received_characters": received,
         "chapters": list(chapters.values("chapter_key", "ordinal", "title")),
-        "items": list(
-            active(m.StudyItem, **base, run_id=r.id).values("chapter_key", "part_no", "status")
-        ),
+        "items": items,
     }
 
 
@@ -449,6 +492,7 @@ def events(request, study_id: UUID, run_id: UUID):
         lambda: one(
             m.Task, owner_id=request.user.id, id=run(request.user.id, study_id, run_id).task_id
         ),
+        include_delta=False,
     )
 
 
@@ -818,8 +862,42 @@ def snapshot(task):
     return report
 
 
+def parse_findings(output, dimensions):
+    require(isinstance(output, str), 502, "invalid_study_response")
+    raw = output.strip()
+    if raw.startswith("```") and raw.endswith("```"):
+        raw = raw[3:-3].strip()
+        if raw[:4].lower() == "json":
+            raw = raw[4:].lstrip()
+    try:
+        rows = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise Problem(502, "invalid_study_response") from None
+    require(
+        isinstance(rows, list)
+        and all(
+            isinstance(x, dict)
+            and isinstance(x.get("dimension"), str)
+            and x["dimension"] in dimensions
+            and isinstance(x.get("claim"), str)
+            and x["claim"].strip()
+            and "\x00" not in x["claim"]
+            and isinstance(x.get("quote", ""), str)
+            and (
+                x.get("exercise") is None
+                or (isinstance(x["exercise"], str) and "\x00" not in x["exercise"])
+            )
+            for x in rows
+        ),
+        502,
+        "invalid_study_response",
+    )
+    return rows
+
+
 def execute_study(node, task):
     r = one(m.StudyRun, owner_id=task.owner_id, task_id=task.id)
+    has_gaps = False
     for item, ch, _, text in chapter_parts(r, task.input_refs):
         if item.status == "completed":
             continue
@@ -839,34 +917,25 @@ def execute_study(node, task):
                 "text": text,
             }
         )
+        part = {"chapter_key": item.chapter_key, "part_no": item.part_no}
         with actor(SYSTEM):
-            engine.current(node)
+            t, _ = engine.current(node)
+            # 多次短调用累计也可能超过节点租期，每片开始时续租。
+            engine.renew(node, t)
             change(item, status="running")
+            engine.event(t, "study_part_started", part)
         try:
-            output = engine.invoke(node, prompt) if text.strip() else "[]"
-            rows = json.loads(output)
-            require(
-                isinstance(rows, list)
-                and (rows or not text.strip())
-                and all(
-                    isinstance(x, dict)
-                    and isinstance(x.get("dimension"), str)
-                    and x["dimension"] in r.dimensions
-                    and isinstance(x.get("claim"), str)
-                    and x["claim"].strip()
-                    and isinstance(x.get("quote", ""), str)
-                    and (x.get("exercise") is None or isinstance(x["exercise"], str))
-                    for x in rows
-                )
-            )
+            rows = parse_findings(engine.invoke(node, prompt), r.dimensions) if text.strip() else []
             with actor(SYSTEM):
                 t, _ = engine.current(node)
-                change(item, status="completed", result_ref=output)
-                engine.event(
-                    t,
-                    "study_part_completed",
-                    {"chapter_key": item.chapter_key, "part_no": item.part_no},
-                )
+                if not rows and text.strip():
+                    # 明确的空数组不算覆盖，也不阻塞后面的已选片段。只允许作者手动补跑。
+                    has_gaps = True
+                    change(item, status="failed")
+                    engine.event(t, "study_part_failed", part | {"reason": "study_no_findings"})
+                    continue
+                change(item, status="completed", result_ref=encode(rows))
+                engine.event(t, "study_part_completed", part)
         except Exception:
             with actor(SYSTEM):
                 uncertain = engine.unresolved_calls(task.id, node.generation)
@@ -874,6 +943,8 @@ def execute_study(node, task):
                     m.StudyItem, id=item.id, status="running", lock_version=item.lock_version
                 ).update(status="uncertain" if uncertain else "failed")
             raise
+    if has_gaps:
+        raise Problem(502, "study_no_findings")
     with actor(SYSTEM):
         t, _ = engine.current(node)
         report = ensure(snapshot(t))

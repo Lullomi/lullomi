@@ -7716,6 +7716,8 @@ export interface components {
             allowed_actions: string[];
             /** Format: uuid */
             flow_version_id: string | null;
+            received_characters: number;
+            awaiting_response: boolean;
             chapters: {
                 /** Format: uuid */
                 chapter_key: string;

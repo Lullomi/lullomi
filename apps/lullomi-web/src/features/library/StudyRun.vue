@@ -29,14 +29,48 @@ const chapters = computed(() =>
 const names = computed(() => new Map(chapters.value.map((c) => [c.chapter_key, c.title])))
 const parts = computed(() => state.value?.items.filter((i) => i.status === 'completed').length || 0)
 const running = computed(() => ['running', 'queued'].includes(state.value?.status || ''))
+const activity = computed(() => {
+  const snapshot = state.value
+  if (!snapshot) return ''
+  if (snapshot.status === 'queued') {
+    if (snapshot.queue_reason === 'worker_limit') return '站点任务已满，正在排队。'
+    if (snapshot.queue_reason === 'author_worker_limit')
+      return '你的其他任务正在运行，稍后会自动开始。'
+    return '正在等待后台领取任务。若长时间没有进展，请检查 Worker 是否运行。'
+  }
+  const part = snapshot.items.find((i) => i.status === 'running')
+  if (!part) {
+    return snapshot.items.every((i) => i.status === 'completed')
+      ? '正在整理拆书报告…'
+      : '正在准备分析片段…'
+  }
+  const chapter = snapshot.chapters.find((c) => c.chapter_key === part.chapter_key)
+  const response = snapshot.received_characters
+    ? `已收到 ${snapshot.received_characters} 个字符，正在分析…`
+    : '正在等待模型响应…'
+  return `第 ${chapter?.ordinal} 章 · 第 ${part.part_no} 片 · ${response}`
+})
+const reasons: Record<string, string> = {
+  study_no_findings: '模型未返回可用的拆书发现。请核对缺失片段的正文或调整分析维度。',
+  invalid_study_response: '模型返回的内容不符合拆书格式，请检查模型和自定义模板。',
+  invalid_response: '模型响应格式异常，请核对连接协议和模型配置。',
+  empty_response: '模型没有返回内容，请检查模型配置。',
+  incomplete_response: '模型输出被截断，请检查最大输出长度。',
+  model_error: '模型服务拒绝了请求，请检查连接和服务额度。',
+  required_context_too_long: '原文和分析要求超出模型容量，请换用更大窗口或减少维度。',
+  study_snapshot_failed: '报告整理失败，重试时会复用已完成的片段。',
+}
 const actions: Record<string, string> = {
   pause: '暂停任务',
   resume: '继续拆书',
   retry_node: '重试未完成片段',
   cancel: '取消任务',
 }
+let pauseTimer: number | undefined
 let close: (() => void) | undefined,
   seq = 0
+let reportSeq = 0
+const reportError = ref('')
 const sample = shallowRef<S['ReadingProgress']>(),
   offset = ref(0),
   reading = ref(false),
@@ -72,10 +106,38 @@ async function readSample(cursor: number) {
     if (id === sampleSeq) reading.value = false
   }
 }
-async function refresh(id: number) {
+// 同一代暂停轮询只刷新可用操作，不能让在途的历史或报告请求失效。
+async function loadReport(generation?: number | null) {
+  const id = ++reportSeq
+  reportError.value = ''
+  try {
+    if (generation == null) {
+      const rows = await list<S['StudyRunInfo']>(props.base + '/runs')
+      if (reportSeq !== id) return
+      emit('updated', rows)
+      const latest = rows.find((row) => row.id === props.entry.id)?.report_generation
+      const requested = Number(route.query.generation || 0)
+      generation = requested > 0 ? requested : latest
+    }
+    if (generation == null) return
+    const result = await api<S['StudyResults']>(path + '/report?generation=' + generation)
+    if (reportSeq === id) report.value = result
+  } catch (e) {
+    if (reportSeq === id) reportError.value = message(e)
+  }
+}
+// 暂停后事件流已结束。即使进度请求断网，也只轮询状态，保留同代报告的读取。
+function schedulePauseCheck(id: number) {
+  pauseTimer = window.setTimeout(() => {
+    if (seq === id) void monitor(true)
+  }, 2000)
+}
+async function refresh(id: number, checkingPause = false) {
   try {
     const snapshot = await api<S['StudyProgress']>(path)
     if (seq !== id) return false
+    const samePause =
+      checkingPause && snapshot.status === 'paused' && snapshot.generation === state.value?.generation
     if (
       snapshot.generation !== state.value?.generation ||
       !['running', 'queued'].includes(snapshot.status)
@@ -84,39 +146,42 @@ async function refresh(id: number) {
     if (
       snapshot.generation !== state.value?.generation ||
       ['running', 'queued'].includes(snapshot.status)
-    )
+    ) {
+      reportSeq++
+      reportError.value = ''
       report.value = undefined
+    }
     state.value = snapshot
     error.value = ''
     if (running.value) return true
-    const rows = await list<S['StudyRunInfo']>(props.base + '/runs')
-    if (seq !== id) return false
-    emit('updated', rows)
-    const latest = rows.find((row) => row.id === props.entry.id)?.report_generation
-    const requested = Number(route.query.generation || 0)
-    const generation = requested > 0 ? requested : latest
-    if (generation != null) {
-      const result = await api<S['StudyResults']>(path + '/report?generation=' + generation)
-      if (seq === id) report.value = result
-    }
+    if (snapshot.status === 'paused' && snapshot.awaiting_response) schedulePauseCheck(id)
+    if (samePause) return false
+    await loadReport()
     return false
   } catch (e) {
     if (seq !== id) return false
     error.value = message(e)
-    return e instanceof TypeError
+    if (!(e instanceof TypeError)) return false
+    if (!checkingPause) return true
+    schedulePauseCheck(id)
+    return false
   }
 }
-async function monitor() {
+async function monitor(checkingPause = false) {
+  clearTimeout(pauseTimer)
   close?.()
+  if (!checkingPause) reportSeq++
   const id = ++seq
-  if ((await refresh(id)) && id === seq) close = follow(path, () => refresh(id))
+  if ((await refresh(id, checkingPause)) && id === seq)
+    close = follow(
+      path,
+      () => refresh(id),
+      undefined,
+      () => state.value?.last_seq ?? 0,
+    )
 }
 function previous(g: number) {
-  run(async () => {
-    const id = seq
-    const result = await api<S['StudyResults']>(path + '/report?generation=' + g)
-    if (id === seq) report.value = result
-  })
+  run(() => loadReport(g))
 }
 function act(action: string) {
   if (!allowLeave()) return
@@ -124,6 +189,7 @@ function act(action: string) {
     return
   run(async () => {
     const id = ++seq
+    reportSeq++
     close?.()
     clearSample()
     try {
@@ -140,14 +206,16 @@ function act(action: string) {
 }
 onMounted(() => run(monitor))
 onBeforeUnmount(() => {
+  clearTimeout(pauseTimer)
   seq++
+  reportSeq++
   close?.()
   clearSample()
 })
 </script>
 <template>
-  <p v-if="error" class="error" role="alert">
-    {{ error }} <button :disabled="busy" @click="reload">重新读取</button>
+  <p v-if="error || reportError" class="error" role="alert">
+    {{ error || reportError }} <button :disabled="busy" @click="reload">重新读取</button>
   </p>
   <template v-if="state">
     <section v-if="state.status !== 'completed' || !report" class="grid two task">
@@ -157,6 +225,7 @@ onBeforeUnmount(() => {
           <span class="badge">已完成 {{ parts }} / {{ state.items.length }} 个片段</span>
         </header>
         <progress aria-label="已完成片段" :value="parts" :max="state.items.length || 1" />
+        <StudyLoading v-if="running" role="status">{{ activity }}</StudyLoading>
         <div class="scroll">
           <div class="row rule" v-for="ch in chapters" :key="ch.chapter_key">
             <small>{{ String(ch.ordinal).padStart(2, '0') }}</small><strong>{{ ch.title }}</strong
@@ -191,9 +260,22 @@ onBeforeUnmount(() => {
         <p>{{ Object.keys(entry.dimensions).join('、') }}</p>
         <p v-if="state.status === 'uncertain'">请先核对服务方的调用记录，系统不会自动重发。</p>
         <p v-else-if="running">可以离开页面，稍后从「历次报告」继续查看。已发出的请求无法撤回。</p>
-        <p v-else-if="state.status === 'failed'">已完成的片段会保留，重试时只补未完成的部分。</p>
+        <template v-else-if="state.status === 'failed'">
+          <p class="error" role="alert">
+            {{ reasons[state.queue_reason ?? ''] || '拆书未完成，请检查模型连接或稍后重试。' }}
+          </p>
+          <p>已完成的片段会保留，重试时只补未完成的部分。</p>
+        </template>
+        <p v-else-if="state.status === 'stale'">目录、连接或授权已变化，请重新预览拆书范围。</p>
+        <p v-else-if="state.status === 'paused' && state.awaiting_response">
+          已暂停，正在等待已发送的请求结束。确认结果后可继续，当前片段会重新分析。
+        </p>
         <p v-else-if="state.status === 'paused'">
-          暂停期间可以查看已完成的部分。已发出的请求可能仍在处理。
+          {{
+            state.allowed_actions.includes('resume')
+              ? '可以先查看已完成的部分。继续时会重新分析中断的片段，可能再次计费。'
+              : '已发出的请求尚未确认结果，请先核对服务方的调用记录。'
+          }}
         </p>
         <button
           v-if="parts && running && entry.source_available"

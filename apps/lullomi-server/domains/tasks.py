@@ -101,7 +101,7 @@ class Action(Input):
     approved_text: str | None = Field(None, min_length=1, max_length=100000)
 
 
-def summary(t):
+def summary(t, *, last_seq=None):
     actions = {
         "queued": ["pause", "cancel"],
         "running": ["pause", "cancel"],
@@ -128,7 +128,7 @@ def summary(t):
         "flow_version_id": t.flow_version_id,
         "updated_at": t.updated_at,
         "allowed_actions": actions,
-        "last_seq": active(m.TaskEvent, task_id=t.id).count(),
+        "last_seq": active(m.TaskEvent, task_id=t.id).count() if last_seq is None else last_seq,
     }
 
 

@@ -8,10 +8,10 @@ const reportSummary = '渡口的灯在结尾再次出现。'
 const modelsModule = /\/(?:assets\/Models-[^/]+\.js|src\/features\/ai\/Models\.vue)(?:\?.*)?$/
 const notificationModule = /\/(?:assets\/Library-[^/]+\.js|src\/features\/library\/Library\.vue)(?:\?.*)?$/
 
-async function withHistory(page: Page) {
+async function withHistory(page: Page, partial = false) {
   const run = {
     id: 'nav-run', task_id: 'nav-task', dimensions: {}, source_version: 1,
-    status: 'completed', scope: 'all', selected_count: 1, covered_count: 1, source_available: true,
+    status: partial ? 'paused' : 'completed', scope: 'all', selected_count: 1, covered_count: 1, source_available: true,
     report_generation: 1, report_generations: [1],
   }
   await page.route(runsUrl, (route) =>
@@ -26,7 +26,7 @@ async function withHistory(page: Page) {
     return route.fulfill({
       json: {
         id: 'nav-report', generation: 1, summary: reportSummary,
-        coverage: [], gaps: [], findings: [], partial: false,
+        coverage: [], gaps: [], findings: [], partial,
       },
     })
   })
@@ -1562,3 +1562,122 @@ test('策划切换 · 仅引用已有作品的回答，锁定后恢复引用，�
   await page.getByLabel('本轮问题').fill('哪天退潮？')
   await expect(button(page, '发送')).toBeDisabled()
 })
+
+test('拆书显示模型响应和空发现原因，事件流中断后只重读状态', async ({ page }) => {
+  await withHistory(page)
+  const url = studyUrl + '/runs/nav-run'
+  let reads = 0
+  const requests: string[] = []
+  await page.route(runsUrl, (r) => r.fulfill({json: {
+    items: [{ id: 'nav-run', scope: 'all', dimensions: { 文风: '文风' }, selected_count: 1,
+      source_version: 1, report_generation: null }], next_cursor: null,
+  }}))
+  await page.route(url, (r) => {
+    const current = ++reads
+    const status = current === 1 ? 'running' : 'failed'
+    return r.fulfill({json: {
+      status, generation: 1, last_seq: 4, allowed_actions: current === 1 ? [] : ['retry_node'],
+      queue_reason: current === 1 ? null : 'study_no_findings', received_characters: current === 1 ? 128 : 0,
+      chapters: [{ chapter_key: 'a', title: '潮声', ordinal: 3 }],
+      items: [{ chapter_key: 'a', part_no: 2, status }],
+    }})
+  })
+  let disconnect!: () => void
+  const connected = new Promise<void>((done) => { disconnect = done })
+  await page.route(url + '/events', async (r) => {
+    await connected
+    await r.abort()
+  })
+  page.on('request', r => { if (r.method() === 'POST' && r.url().includes('/studies/')) requests.push(r.url()) })
+  await page.goto('/study/nav-study?run=nav-run')
+  await expect(page.getByText(/第 3 章.*第 2 片.*已收到 128 个字符/)).toBeVisible()
+  disconnect()
+  await expect(page.getByText(/模型未返回可用的拆书发现/)).toBeVisible()
+  await expect(button(page, '重试未完成片段')).toBeEnabled()
+  expect(requests).toEqual([])
+})
+
+for (const { delay, outages = 0, resumed = false } of [
+  { delay: '历史列表' },
+  { delay: '部分报告' },
+  { delay: '恢复到新一代', resumed: true },
+  { delay: '读取失败' },
+  { delay: '断网后仍暂停', outages: 1 },
+  { delay: '连续断网后恢复到新一代', outages: 2, resumed: true },
+]) {
+  test('拆书暂停轮询保留慢响应 · ' + delay, async ({ page }) => {
+    const reportReads = await withHistory(page, true)
+    const url = studyUrl + '/runs/nav-run'
+    const reportUrl = url + '/report?generation=1'
+    const unexpected: string[] = []
+    let streams = 0
+    page.on('request', (request) => {
+      if (!request.url().includes('/nav-study/runs')) return
+      if (request.method() === 'POST') unexpected.push(request.url())
+      if (request.url().endsWith('/events')) streams++
+    })
+    let polls = 0
+    let historyReads = 0
+    let slow!: Awaited<ReturnType<typeof holdResponse>>
+    await page.route(url, async (route) => {
+      const awaiting = ++polls === 1
+      if (!awaiting && polls <= outages + 1) return route.abort('internetdisconnected')
+      if (awaiting) {
+        page.on('request', (request) => {
+          if (request.url().includes('/nav-study/runs?')) historyReads++
+        })
+        slow = await holdResponse(
+          page,
+          delay === '历史列表' ? runsUrl : reportUrl,
+          delay === '读取失败' ? { status: 503, json: { message: '报告读取失败' } } : undefined,
+        )
+        if (outages) {
+          // 在进度响应前注册。只挂起首次报告，让任何重复请求立即失败。
+          let attempts = 0
+          await page.route(reportUrl, (reportRoute) => {
+            if (++attempts === 1) return reportRoute.fallback()
+            unexpected.push(reportRoute.request().url())
+            return reportRoute.fulfill({ status: 503, json: { message: '重复读取报告' } })
+          })
+        }
+      }
+      const running = resumed && !awaiting
+      await route.fulfill({
+        json: {
+          status: running ? 'running' : 'paused',
+          generation: running ? 2 : 1,
+          awaiting_response: awaiting,
+          allowed_actions: running ? ['pause'] : awaiting ? ['cancel'] : ['resume', 'cancel'],
+          chapters: [{ chapter_key: 'a', ordinal: 1, title: '渡口' }],
+          items: [
+            { chapter_key: 'a', part_no: 1, status: 'completed' },
+            { chapter_key: 'a', part_no: 2, status: 'running' },
+          ],
+        },
+      })
+    })
+    await page.goto('/study/nav-study?run=nav-run')
+    await expect(page.getByText(/正在等待已发送的请求结束/)).toBeVisible()
+    await slow.requested
+    // 等待进度轮询恢复后再放行首次读取。
+    await expect(button(page, resumed ? '暂停任务' : '继续拆书')).toBeVisible({ timeout: 10_000 })
+    await slow.finish()
+    if (resumed) {
+      await expect(button(page, '暂停任务')).toBeEnabled()
+      await expect(page.getByText(reportSummary)).toHaveCount(0)
+    } else {
+      if (delay === '读取失败') {
+        await expect(page.getByRole('alert')).toContainText('报告读取失败')
+        await button(page, '重新读取').click()
+      }
+      await expect(page.getByRole('heading', { name: '部分报告' })).toBeVisible()
+      await expect(page.getByText(reportSummary)).toBeVisible()
+      await expect(button(page, '继续拆书')).toBeEnabled()
+    }
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    expect(unexpected).toEqual([])
+    expect(streams).toBe(resumed ? 1 : 0)
+    expect(historyReads).toBe(delay === '读取失败' ? 2 : 1)
+    expect(reportReads()).toBe(1)
+  })
+}
