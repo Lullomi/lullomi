@@ -96,7 +96,7 @@ AI Agent 与人类贡献者遵守相同标准，另须做到：
 
 [CI 工作流](.github/workflows/ci.yml)在 PR 目标为 `main` 或 `main` 收到推送时自动运行。工作流进入默认分支后，也可在 Actions 页面手动触发。`Backend` 使用临时 PostgreSQL 运行 Ruff、Django、迁移差异、OpenAPI 快照和 pytest 检查。`Web` 检查 OpenAPI 生成类型，运行 Vitest 和包含类型检查的生产构建。复现失败可用[后端服务验证](apps/lullomi-server/README.md#服务验证)和 [Web 联调入口](apps/lullomi-web/README.md#联调入口)的命令。
 
-[部署产物工作流](.github/workflows/release-artifacts.yml)在面向 `main` 的 PR、`main` 推送、手动触发和 Release 发布时，按事件提交 SHA 在 Linux 上生成一份原生源码包。归档完整性、必需文件、私有路径排除、启动帮助和离线测试全部通过后，才上传到 Actions。Linux 和 macOS 再下载同一份包复检。Docker 验证覆盖 `runtime` 和 `site` 的 Linux AMD64/ARM64 镜像。
+[部署产物工作流](.github/workflows/release-artifacts.yml)在面向 `main` 的 PR、`main` 推送、手动触发和 Release 发布时，按事件提交 SHA 在 Linux 上生成一份原生源码包。归档完整性、必需文件、私有路径排除、启动帮助和离线测试全部通过后，才上传到 Actions。Linux 运行器下载同一份包复检。macOS 用户直接使用这份包，工作流不调度 macOS 运行器。Docker 验证覆盖 `runtime` 和 `site` 的 Linux AMD64/ARM64 镜像。
 
 只有发布 Release 且所有验证通过时才附加[五个部署文件](deploy/README.md#github-releases-部署产物)。重跑上传任务会先核对同名资产的状态和内容，遇到未完成的上传或内容冲突即停止补传。目标设备部署和恢复另行验收。
 

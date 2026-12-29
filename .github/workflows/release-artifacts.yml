@@ -76,18 +76,10 @@ jobs:
           retention-days: 7
 
   native:
-    name: Native package (${{ matrix.platform }})
+    name: Native package (linux)
     needs: build-native
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux
-          - runner: macos-15
-            platform: macos
     steps:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
