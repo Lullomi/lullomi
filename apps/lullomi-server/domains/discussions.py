@@ -13,6 +13,7 @@ from psycopg.errors import CheckViolation
 from pydantic import Field
 from pydantic.json_schema import SkipJsonSchema
 
+from adapters.provider import input_budget
 from common.db import (
     SYSTEM,
     Problem,
@@ -29,7 +30,7 @@ from common.db import (
     require,
     scope,
 )
-from common.model_settings import matches_version, model_settings, runtime_version
+from common.model_settings import matches_version, runtime_version
 from common.web import Input, api
 from worker import engine, planning_agent
 from worker.discussion_stream import unfence
@@ -282,6 +283,7 @@ def prepare(uid, data, *, lock=False):
         409,
         "target_changed",
     )
+    limit = input_budget(conn.protocol, model)
     refs = {
         "model_profile_id": str(data.model_profile_id),
         "question": data.question.strip(),
@@ -289,7 +291,7 @@ def prepare(uid, data, *, lock=False):
         "draft": draft,
         "locked": locked,
         "tools": data.tools,
-        "context_chars": model_settings(model).input_limit or 64000,
+        "context_chars": 64000 if limit is None else limit,
         "stream_version": 1,
     }
     # 标题留在个人任务中，不进入提示词。旧记录首次续聊时继承最早完成轮的灵感。

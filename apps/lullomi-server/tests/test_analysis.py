@@ -26,7 +26,9 @@ def test_scope(model, monkeypatch, django_capture_on_commit_callbacks):
     t = a.call("POST", st + "/runs", {"preview_id": token}, 202, key="sel")
 
     def answer(c, p, prompt, delta):
-        a.calls.append(prompt)
+        a.calls.append(
+            prompt.messages[-1]["content"] if isinstance(prompt, provider.ChatRequest) else prompt
+        )
         return json.dumps(
             [
                 {"dimension": "文风", "claim": "短句", "quote": "雾"},
@@ -142,7 +144,9 @@ def test_resume_template_and_style(model, monkeypatch):
     keys = [x["chapter_key"] for x in a.call("GET", st)["chapters"]]
 
     def complete(c, p, prompt, delta):
-        a.calls.append(prompt)
+        a.calls.append(
+            prompt.messages[-1]["content"] if isinstance(prompt, provider.ChatRequest) else prompt
+        )
         if len(a.calls) == 2:
             raise Problem(502, "model_error")
         return json.dumps([{"dimension": "钩子", "claim": "范围内未见兑现", "quote": "片段"}]), {}
@@ -206,7 +210,7 @@ def test_full_then_selected_and_late_deletion(model, monkeypatch):
         return st + "/runs/" + a.call("POST", st + "/runs", {"preview_id": token}, 202)["run_id"]
 
     def respond(c, p, prompt, delta):
-        text = json.loads(prompt)["text"]
+        text = json.loads(prompt.messages[-1]["content"])["text"]
         a.calls.append(text)
         return json.dumps(
             [{"dimension": name, "quote": text, "claim": "发现" + text} for name in DIMS]
@@ -292,7 +296,7 @@ def test_partial_coverage_and_export_cleanup(
     url = path + "/runs/" + run["run_id"]
 
     def reply(c, p, prompt, delta):
-        body = json.loads(prompt)
+        body = json.loads(prompt.messages[-1]["content"])
         a.calls.append(body)
         if len(a.calls) == 2:
             raise Problem(502, "model_error")
@@ -345,7 +349,7 @@ def test_pause_late_resume_and_frozen_report(model, monkeypatch):
     seen = []
 
     def reply(c, p, prompt, delta):
-        text = json.loads(prompt)["text"]
+        text = json.loads(prompt.messages[-1]["content"])["text"]
         a.calls.append(text)
         if len(a.calls) == 2:
             a.call("POST", url + "/pause", {"expected_generation": 1})
@@ -464,7 +468,7 @@ def test_partial_docx_portability(model, monkeypatch):
     def reply(c, p, prompt, delta):
         return (
             json.dumps([{"dimension": "文风", "claim": "短句", "quote": "落雪"}])
-            if "落雪" in prompt
+            if "落雪" in prompt.messages[-1]["content"]
             else "[]"
         ), {}
 
@@ -589,7 +593,7 @@ def test_live_study_only_completed_selected_parts(model, monkeypatch):
     captured = []
 
     def reply(conn, profile, prompt, delta):
-        body = json.loads(prompt)
+        body = json.loads(prompt.messages[-1]["content"])
         a.calls.append(body["text"])
         captured.append(a.call("GET", path + "/progress"))
         assert not m.StudyReport.objects.exists()
@@ -730,9 +734,10 @@ def test_study_linked_evidence_is_frozen_ordered_and_scoped(
     dim = "伏笔与回收"
 
     def answer(c, p, prompt, delta):
-        data = json.loads(prompt)
+        data = json.loads(prompt.messages[-1]["content"])
         a.calls.append(data["text"])
-        assert "setup" in data["task"] and "payoff" in data["task"]
+        system = prompt.messages[0]["content"]
+        assert "setup" in system and "payoff" in system
         n = data["chapter"]
         return json.dumps(
             [
@@ -797,7 +802,7 @@ def test_study_clue_requires_supported_unambiguous_occurrences(model, monkeypatc
     t = a.call("POST", st + "/runs", {"preview_id": preview["preview_id"]}, 202)
 
     def answer(c, p, prompt, delta):
-        first = json.loads(prompt)["chapter"] == 1
+        first = json.loads(prompt.messages[-1]["content"])["chapter"] == 1
         return json.dumps(
             [
                 {
@@ -850,7 +855,7 @@ def test_linked_evidence_retry_and_library_backup(
     url = st + "/runs/" + job["run_id"]
 
     def reply(c, p, prompt, delta):
-        data = json.loads(prompt)
+        data = json.loads(prompt.messages[-1]["content"])
         a.calls.append(data["chapter"])
         if len(a.calls) == 2:
             raise Problem(502, "model_error")

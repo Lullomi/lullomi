@@ -3,6 +3,7 @@ import {createServer} from 'node:http'
 import {start,source,button,newBook,original,finalize} from './fixture'
 // Only the model protocol is simulated. The browser, API, database and worker are independent processes.
 const calls:string[]=[]
+let receivedXimo = false
 let author: Awaited<ReturnType<typeof start>>
 let options: { model: string; max_tokens?: number; reasoning_effort?: string }
 let waitForReading:Promise<void>|undefined
@@ -18,6 +19,12 @@ const server=createServer(async(req,res)=>{
  if(req.url!=='/v1/chat/completions'||body.model!=='local'||!body.stream){res.writeHead(400).end();return}
  const prompt=body.messages.at(-1).content as string;calls.push(prompt)
  const input=prompt.startsWith('{')?JSON.parse(prompt):{}
+ if (input.task === 'study') {
+  const [system, user] = body.messages
+  receivedXimo = system.role === 'system' && user?.role === 'user' && !body.tools &&
+   system.content.startsWith('# 角色定义') && system.content.includes('你叫「析墨」') &&
+   system.content.includes('## 19.3 留出样本验证') && system.content.includes('# 二十七、最终执行准则')
+ }
  let answer='暮色入港。\n灯火次第亮起。'
  if(analysisAttempt && input.kinds){
   analysisAttempt++
@@ -137,7 +144,9 @@ for(const old of [false,true])test((old?'旧稿':'新书')+'主笔，拒绝、�
  await p.locator('.modes').getByText('AI 主笔').click();await button(p,'允许本书使用外部模型').click();await generate(p,old?3:1);await expect(editor).toHaveText(first);await button(p,'拒绝').click();await expect(p.getByText(/已拒绝/)).toBeVisible();await generate(p,old?3:1);await button(p,old?'追加':'采纳为草稿').click();await expect(editor).toContainText('灯火');await p.locator('.modes').getByText('手写').click();await editor.press('ControlOrMeta+End');await p.keyboard.insertText('天黑了。');await expect(p.getByText('已同步',{exact:true})).toBeVisible();await button(p,'审稿').click();await button(p,'预览输入').click();await button(p,'开始单章审稿').click();await expect(p.getByText(old?'考虑更具体的颜色':'让景物更具体')).toBeVisible({timeout:10000});await button(p,'采纳修改').click({timeout:3000});await expect(editor).toContainText(old?'银帆靠岸。':'渔灯');await expect(editor).toContainText('天黑了。');await finalize(p);expect(calls).toHaveLength(4)
 })
 test('拆书只发送选章，六类报告、原文对读、摘编、导出与回看',async({page:p})=>{
+ receivedXimo = false
  await p.goto('/study');await p.locator('input[type=file]').setInputFiles(source);await p.getByText('手动选章').click();await p.getByLabel(/靠岸/).check();await button(p,'预览拆书范围').click();await expect(p.getByText(/1 章 · 世界观/)).toBeVisible();expect(calls).toHaveLength(1);await button(p,'确认并开始拆书').click();await expect(p.getByRole('button',{name:'原文对读 1'})).toHaveCount(6,{timeout:12000});expect(calls).toHaveLength(2);expect(calls[1]).not.toContain('旧伤');await button(p,'原文对读 1').first().click();await expect(p.locator('mark')).toHaveText('白帆靠岸。');await p.getByLabel('摘编写法').fill('转场时用景物承接');await button(p,'保存笔记').click();await expect(p.getByText('已保存为私有笔记')).toBeVisible();const [f]=await Promise.all([p.waitForEvent('download',{timeout:6000}),button(p,'导出报告').click()]);expect(await f.failure()).toBeNull();
+ expect(receivedXimo).toBe(true)
  const readingURL = p.url()
  await button(p, '账号菜单').click()
  await p.getByLabel('导航布局').selectOption('mixed')

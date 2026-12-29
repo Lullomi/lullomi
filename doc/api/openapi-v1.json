@@ -22563,6 +22563,18 @@
           "preview_id": {
             "title": "Preview Id",
             "type": "string"
+          },
+          "confirmed_calls": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Calls"
           }
         },
         "required": [
@@ -31848,6 +31860,15 @@
           "source_characters": {
             "type": "integer"
           },
+          "part_count": {
+            "type": "integer"
+          },
+          "estimated_calls": {
+            "type": "integer"
+          },
+          "requires_call_confirmation": {
+            "type": "boolean"
+          },
           "dims": {
             "type": "object",
             "additionalProperties": {
@@ -31877,6 +31898,9 @@
           "endpoint_version",
           "keys",
           "source_characters",
+          "part_count",
+          "estimated_calls",
+          "requires_call_confirmation",
           "dims",
           "endpoint",
           "model_name",

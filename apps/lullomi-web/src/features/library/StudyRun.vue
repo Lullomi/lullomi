@@ -51,6 +51,7 @@ const activity = computed(() => {
   return `第 ${chapter?.ordinal} 章 · 第 ${part.part_no} 片 · ${response}`
 })
 const reasons: Record<string, string> = {
+  tool_not_allowed: '模型使用了拆书未授权的工具，本次结果未发布。',
   study_no_findings: '模型未返回可用的拆书发现。请核对缺失片段的正文或调整分析维度。',
   invalid_study_response: '模型返回的内容不符合拆书格式，请检查模型和自定义模板。',
   invalid_response: '模型响应格式异常，请核对连接协议和模型配置。',
@@ -260,6 +261,9 @@ onBeforeUnmount(() => {
         <p>{{ Object.keys(entry.dimensions).join('、') }}</p>
         <p v-if="state.status === 'uncertain'">请先核对服务方的调用记录，系统不会自动重发。</p>
         <p v-else-if="running">可以离开页面，稍后从「历次报告」继续查看。已发出的请求无法撤回。</p>
+        <p v-else-if="state.queue_reason === 'study_preview_required'">
+          拆书提示词已更新，请重新预览并确认调用次数。已有报告仍可阅读。
+        </p>
         <template v-else-if="state.status === 'failed'">
           <p class="error" role="alert">
             {{ reasons[state.queue_reason ?? ''] || '拆书未完成，请检查模型连接或稍后重试。' }}

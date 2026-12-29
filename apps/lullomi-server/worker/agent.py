@@ -1,6 +1,8 @@
-"""单节点内的只读工具循环。每次外发、读取和保存均复核任务代次与授权。"""
+"""执行内置智能体和工作流节点的只读工具循环。每次外发、读取和保存均复核任务代次与授权。"""
 
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from pydantic import ValidationError
 
@@ -9,6 +11,24 @@ from common.agent import TOOL_SOURCES, Query, declarations, matches
 from common.db import SYSTEM, Problem, actor, change, digest, encode, require
 
 from . import engine
+
+
+@dataclass(frozen=True)
+class BuiltinAgent:
+    """代码内置的单轮智能体。只接收显式输入，不挂载个人工具或联网能力。"""
+
+    name: str
+    system_prompt: Callable[[dict], str]
+
+    def request(self, payload: dict) -> ChatRequest:
+        return ChatRequest(
+            [
+                {"role": "system", "content": self.system_prompt(payload)},
+                {"role": "user", "content": encode(payload)},
+            ],
+            tools=[],
+            allow_native_search=False,
+        )
 
 
 def validated_calls(batch: ToolBatch, tools: list[str], history: list[dict]) -> list[tuple]:
@@ -149,10 +169,16 @@ def prompt_view(value, tools: list[str]):
     return {k: prompt_view(v, tools) for k, v in value.items() if k not in on_demand}
 
 
-def invoke(n, payload: dict, model_id: str | None, node: dict, refs: dict, checkpoint: str) -> str:
-    tools = node.get("tools", [])
+def invoke(
+    n, payload: dict, model_id: str | None, node: dict | BuiltinAgent, refs: dict, checkpoint: str
+) -> str:
+    builtin = isinstance(node, BuiltinAgent)
+    tools = [] if builtin else node.get("tools", [])
     if not tools:
-        return engine.invoke(n, encode(payload), model_id)
+        prompt = node.request(payload) if builtin else encode(payload)
+        output = engine.invoke(n, prompt, model_id)
+        require(not isinstance(output, ToolBatch), 502, "tool_not_allowed")
+        return output
     # 工具管理的资料只按需返回命中的段落，不随第一轮提示词整包发送。
     context = payload["context"]
     body = payload | {"context": prompt_view(context, tools)}

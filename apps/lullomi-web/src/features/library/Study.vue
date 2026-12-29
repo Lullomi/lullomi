@@ -34,6 +34,7 @@ const items = ref<S['StudyInfo'][]>([]),
   detail = ref<S['StudyDetail']>(),
   runs = ref<S['StudyRunInfo'][]>([]),
   preview = ref<S['StudyPreview']>()
+const callsConfirmed = ref(false)
 const fileInput = ref<HTMLInputElement>(),
   uploadName = ref(''),
   previewing = ref(false),
@@ -230,6 +231,7 @@ async function check() {
     })
     if (result.version_id !== detail.value?.version_id)
       throw Error('目录已变化，请刷新后重新选择。')
+    callsConfirmed.value = false
     preview.value = result
     key = crypto.randomUUID()
   })
@@ -240,7 +242,10 @@ function start() {
     const result = await api<S['StudyStarted']>(
       base + '/runs',
       'POST',
-      { preview_id: preview.value!.preview_id },
+      {
+        preview_id: preview.value!.preview_id,
+        confirmed_calls: callsConfirmed.value ? preview.value!.estimated_calls : undefined,
+      },
       undefined,
       key,
     )
@@ -460,7 +465,7 @@ function remove() {
             <div class="row between rule">
               将发送<strong>{{ scope === 'all' ? '全书' : '选章' }} {{ count }} 章</strong>
             </div>
-            <p>按章发送原文、分析要求及所选模板，仅分析勾选的范围。费用按实际用量统计。</p>
+            <p>内置拆书智能体「析墨」逐片分析所选章节，使用你选择的模型和模板。费用按实际用量统计。</p>
             <small class="row"><Lock />报告仅自己可见</small>
             <p v-if="prompt" role="status">{{ prompt }}</p>
             <button
@@ -493,6 +498,16 @@ function remove() {
       ><div class="stack">
         <p>{{ preview.keys.length }} 章 · {{ Object.keys(preview.dims).join('、') }}</p>
         <strong>原文 {{ preview.source_characters }} 个字符</strong>
+        <p v-if="preview.part_count != null">
+          共 {{ preview.part_count }} 片，预计调用模型 {{ preview.estimated_calls }} 次，不含手动重试。
+        </p>
+        <div v-if="preview.requires_call_confirmation" class="panel stack">
+          <p>调用次数较多，每片都会重复发送完整提示词。可减少选章或换用更大上下文窗口的模型。</p>
+          <label class="row">
+            <input v-model="callsConfirmed" type="checkbox" :disabled="busy" />
+            我已确认预计调用 {{ preview.estimated_calls }} 次及相应费用
+          </label>
+        </div>
         <div class="scroll">
           <p v-for="k in preview.keys" :key="k">{{ titles.get(k) }}</p>
           <div v-for="item in requirements" :key="item.name" class="panel">
@@ -503,10 +518,10 @@ function remove() {
           </div>
         </div>
         <p>
-          所选章节将发送至 {{ preview.endpoint }} 的 {{ preview.model_name }}，费用按实际用量统计。
+          每片都会将析墨的完整提示词、分析要求和该片原文发送至 {{ preview.endpoint }} 的 {{ preview.model_name }}。不联网搜索，费用按实际用量统计。
         </p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <button class="primary" :disabled="busy" :aria-busy="busy" @click="start">
+        <button class="primary" :disabled="busy || (preview.requires_call_confirmation && !callsConfirmed)" :aria-busy="busy" @click="start">
           <StudyLoading v-if="busy">正在提交拆书任务…</StudyLoading>
           <template v-else>确认并开始拆书</template>
         </button>
