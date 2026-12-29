@@ -30,6 +30,8 @@
 
 ### 获取源码和配置
 
+以下命令用于直接运行上游版本。准备贡献代码或文档时，请先按 [Fork 与 PR](CONTRIBUTING.md#fork-与-pr) 准备个人 Fork 并核对远端。
+
 ~~~sh
 git clone https://github.com/Lullomi/lullomi.git
 cd lullomi
@@ -192,7 +194,9 @@ psql -X -v ON_ERROR_STOP=1 -c "
 
 ## 参与贡献
 
-先 Fork 仓库，在功能分支中添加本次 `spec.md` 和相关改动，再从 Fork 向上游提交 PR。[贡献指南](CONTRIBUTING.md) · [开发规范](doc/09-项目目录与开发规范.md) · [仓库协作规则](AGENTS.md)
+先 Fork 仓库，在本地功能分支编写 `spec.md`、修改和提交。只推送到个人 Fork（`origin`），再从个人 Fork 的功能分支向 `Lullomi/lullomi` 的 `main` 发起 PR。禁止在上游创建功能分支或直接推送。
+
+[贡献指南与操作示例](CONTRIBUTING.md#fork-与-pr) · [开发规范](doc/09-项目目录与开发规范.md) · [仓库协作规则](AGENTS.md)
 
 [shield-stars]: https://img.shields.io/github/stars/Lullomi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=2e6251
 [shield-forks]: https://img.shields.io/github/forks/Lullomi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=4a6257
