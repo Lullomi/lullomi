@@ -31941,6 +31941,12 @@
             ],
             "format": "uuid"
           },
+          "received_characters": {
+            "type": "integer"
+          },
+          "awaiting_response": {
+            "type": "boolean"
+          },
           "chapters": {
             "type": "array",
             "items": {
@@ -32001,6 +32007,8 @@
           "last_seq",
           "allowed_actions",
           "flow_version_id",
+          "received_characters",
+          "awaiting_response",
           "chapters",
           "items"
         ]

@@ -460,6 +460,8 @@ def claim(*, can_start=True):
         if reason:
             if t.queue_reason != reason:
                 change(t, queue_reason=reason)
+                if t.kind == "study":
+                    event(t, "queue_reason_changed", {"reason": reason})
             return None
         change(job, processed_at=now(), attempt=job.attempt + 1)
         try:
@@ -484,11 +486,13 @@ def claim(*, can_start=True):
         )
 
 
-def owns_lease(t, n):
+def owns_lease(t, n, *, draining_study=False):
     # 在持有主任务行锁的事务中检查，异常收尾与正常写回共用执行权规则。
     return (
         t.generation == n.generation
-        and t.status == "running"
+        and (
+            t.status == "running" or (draining_study and t.kind == "study" and t.status == "paused")
+        )
         and active(
             m.NodeRun,
             pk=n.id,
@@ -513,7 +517,7 @@ def current(n):
 
 
 def renew(n, task):
-    """调用者须在同一事务中通过 current 复核并锁定任务。"""
+    """调用者须在同一事务中锁定任务，复核代次和租约。"""
     change(n, lease_until=now() + timedelta(minutes=3))
     if n.node_path.startswith("flow/"):
         active(
@@ -574,6 +578,10 @@ def invoke_once(n, prompt, profile_id=None, guard=None):
         from .discussion_stream import DiscussionStream
 
         stream = DiscussionStream(n)
+    elif t.kind == "study":
+        from .study_stream import StudyStream
+
+        stream = StudyStream(n)
     usage = {}
     try:
         if conn.protocol == "opencode_go":
@@ -582,7 +590,7 @@ def invoke_once(n, prompt, profile_id=None, guard=None):
             )
         else:
             output, usage = provider.complete(conn, p, prompt, stream or delta)
-        if stream and isinstance(output, str):
+        if stream and t.kind == "book_discussion" and isinstance(output, str):
             stream.flush()
         require(
             (isinstance(prompt, provider.ChatRequest) and isinstance(output, provider.ToolBatch))

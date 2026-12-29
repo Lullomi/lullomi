@@ -679,6 +679,8 @@ def projections(schemas):
         "StudyProgress",
         schemas["TaskSnapshot"]["properties"]
         | {
+            "received_characters": INT,
+            "awaiting_response": {"type": "boolean"},
             "chapters": array(record({"chapter_key": ID, "ordinal": INT, "title": TEXT})),
             "items": array(record({"chapter_key": ID, "part_no": INT, "status": TEXT})),
         },

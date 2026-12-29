@@ -392,6 +392,19 @@ SSE 事件按任务单调编号。事件类型包括 queued、started、node_sta
 | GET R/report、GET R/evidence/{evidence_id}、POST R/exports | 报告及 Markdown 导出可指定查询参数 generation，默认最新。返回 coverage、completed_parts、partial、gaps、statistics、findings。缺原件可读历史报告，原文对读不可用。无对应报告返回 404，导出需幂等键 |
 | POST R/notes | 传 finding_id、title、body 和可选 tags。返回 asset_id，初始无作品授权 |
 
+GET R 的 `awaiting_response` 仅在已暂停且当前代次仍有有效租约内的在途调用时为 true。暂停后允许该请求收尾并计量，不再发布接收量、写入分析结果或派发下一片。页面每两秒重读进度，等调用结束后按 `allowed_actions` 显示可用操作。同一代暂停轮询保留尚未读完的历史列表和部分报告，切换任务或恢复到新一代后丢弃迟到响应。继续会重新发送中断的非空片段，可能再次计费。结果不明时不能继续，返回 409 uncertain。
+
+GET R 增加整数 `received_characters`，表示当前代次正在处理的分片最近一次上报的模型输出字符数。等待首字、切换分片、排队或已停止时为 0。计数用于反馈，不能代替已完成片数、Token 用量或覆盖范围。GET R 在同一条数据库查询中读取任务状态、排队原因与有效事件最大序号 `last_seq`，没有事件时返回 0。GET R/events 仍按会话、参考书、运行记录校验归属，以该序号作为 Last-Event-ID 续读后续事件。拆书订阅不返回原始 delta。新增事件如下。
+
+| 事件 | data | 含义 |
+| --- | --- | --- |
+| study_part_started / study_part_completed | chapter_key、part_no | 开始处理或该片校验完成。part_no 从 1 开始 |
+| queue_reason_changed | reason | 仅在拆书排队原因变化时发送。客户端重读状态，区分站点满载、本人并发已满和等待领取 |
+| study_part_receiving | chapter_key、part_no、characters | 只统计与当前代次、章键和运行中片号一致的接收量。首个非空增量立即上报，此后每两秒至多一次 |
+| study_part_failed | chapter_key、part_no、reason | 非空正文返回空数组时标记 study_no_findings，保留缺口并继续处理后面的选中分片 |
+
+空数组缺口在本轮结束时使任务进入 failed，queue_reason 为 study_no_findings。有已完成分片时可读部分报告。非数组、越界维度或缺少有效结论时立即停止，原因为 invalid_study_response。中途失联、响应超时等导致外发结果不明时，运行中的任务进入 uncertain，已暂停的任务保持暂停且只可取消。刷新、重连只读取状态，不重复提交。
+
 GET R/report 的每条结论含等长的 evidence_ids 与 evidence_chapters，按当次目录章序及引文位置排列，一一对应证据 ID 和章节键。无可核实证据时两者均为空数组。按 GET R 的 chapters 对照标题和原序号。原件可用时才请求 GET R/evidence/{evidence_id} 核对引文。历史报告只读，不从后续代次补配对。
 
 分片模型输出的「伏笔与回收」条目可附 role（setup、payoff）及 clue（引文中连续的 2～32 个可打印字符）。仅当两项引文在各自分片可唯一定位、短语相同、不同章先埋设后回收且没有其他有效候选时，报告另附一条 kind 为 inference 的结论，依次带两处证据。无额外模型调用。Markdown 导出标注原文观察、推断或依据不足，逐条保留短引和出处。

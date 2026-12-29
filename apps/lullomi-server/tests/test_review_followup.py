@@ -53,6 +53,7 @@ def test_failed_call_metering(monkeypatch, settings, protocol, outcome):
     task = Obj(
         id=uuid4(),
         owner_id=uuid4(),
+        kind="generate_chapter",
         status="running",
         generation=1,
         input_refs={"model_profile_id": profile.id},
@@ -205,7 +206,13 @@ def test_full_pool_still_polls_without_leasing(monkeypatch):
 
 @pytest.mark.parametrize("running,reason", [(8, "worker_limit"), (6, "waiting_for_worker")])
 def test_refresh_never_claims_a_free_slot(monkeypatch, running, reason):
-    task = Obj(owner_id=uuid4(), status="queued", generation=1, queue_reason="waiting_for_worker")
+    task = Obj(
+        kind="write",
+        owner_id=uuid4(),
+        status="queued",
+        generation=1,
+        queue_reason="waiting_for_worker",
+    )
     job = Obj(task_id=uuid4(), event_key="fixture:1:1", attempt=0)
     rows = {cls: Mock() for cls in (m.SitePolicy, m.NodeRun, m.Task, m.TaskEvent, m.Outbox)}
     rows[m.SitePolicy].select_for_update().get.return_value.worker_limit = 8
