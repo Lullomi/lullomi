@@ -6,7 +6,7 @@ from threading import Event
 
 from django.conf import settings
 from django.core.management.base import BaseCommand
-from django.db import close_old_connections, connections
+from django.db import InterfaceError, OperationalError, close_old_connections, connections
 
 from domains.maintenance import backup, expire_files, purge, purge_agents, retry_backups
 from worker.engine import claim, run_claimed, tick
@@ -18,6 +18,9 @@ WORKER_SLOTS = 8
 def process(node):
     try:
         run_claimed(node)
+    except (OperationalError, InterfaceError) as exc:
+        # 结果或事务提交状态可能未知。留给租约回收，绝不在此重跑节点。
+        logger.error("worker node database error=%s", type(exc).__name__)
     finally:
         connections.close_all()
 
@@ -38,12 +41,12 @@ def maintain():
 
 def serve(stop):
     due = 0
+    retry_delay = 1
     pending = set()
     maintenance = None
     # 先领取再分配线程，不让等待线程的任务消耗租约。维护另留一个线程。
     with ThreadPoolExecutor(max_workers=WORKER_SLOTS + 1) as pool:
         while not stop.is_set():
-            close_old_connections()
             for future in list(pending):
                 if future.done():
                     future.result()
@@ -53,7 +56,21 @@ def serve(stop):
                 maintenance = pool.submit(maintain)
             if not stop.is_set():
                 # 本地满载也要更新队首原因，但不能提前占用下一项租约。
-                node = claim(can_start=len(pending) < WORKER_SLOTS)
+                try:
+                    close_old_connections()
+                    node = claim(can_start=len(pending) < WORKER_SLOTS)
+                except (OperationalError, InterfaceError) as exc:
+                    # 只恢复下一次队列轮询，重新查询派发状态。退避期间仍可停止。
+                    connections.close_all()
+                    logger.warning(
+                        "worker queue database error=%s retry_in=%ds",
+                        type(exc).__name__,
+                        retry_delay,
+                    )
+                    stop.wait(retry_delay)
+                    retry_delay = min(30, retry_delay * 2)
+                    continue
+                retry_delay = 1
                 if node:
                     pending.add(pool.submit(process, node))
                     continue
