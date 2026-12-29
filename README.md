@@ -31,7 +31,7 @@
 ### 获取源码和配置
 
 ~~~sh
-git clone https://github.com/remixmessi/lullomi.git
+git clone https://github.com/Lullomi/lullomi.git
 cd lullomi
 ~~~
 
@@ -194,15 +194,15 @@ psql -X -v ON_ERROR_STOP=1 -c "
 
 先 Fork 仓库，在功能分支中添加本次 `spec.md` 和相关改动，再从 Fork 向上游提交 PR。[贡献指南](CONTRIBUTING.md) · [开发规范](doc/09-项目目录与开发规范.md) · [仓库协作规则](AGENTS.md)
 
-[shield-stars]: https://img.shields.io/github/stars/remixmessi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=2e6251
-[shield-forks]: https://img.shields.io/github/forks/remixmessi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=4a6257
-[shield-issues]: https://img.shields.io/github/issues/remixmessi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=875731
+[shield-stars]: https://img.shields.io/github/stars/Lullomi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=2e6251
+[shield-forks]: https://img.shields.io/github/forks/Lullomi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=4a6257
+[shield-issues]: https://img.shields.io/github/issues/Lullomi/lullomi?style=for-the-badge&logo=github&logoColor=white&labelColor=263833&color=875731
 [shield-python]: https://img.shields.io/badge/Python-3.13-35668c?style=for-the-badge&logo=python&logoColor=white&labelColor=263833
 [shield-vue]: https://img.shields.io/badge/Vue-3-246448?style=for-the-badge&logo=vuedotjs&logoColor=white&labelColor=263833
 [shield-docker]: https://img.shields.io/badge/Docker-Compose-316989?style=for-the-badge&logo=docker&logoColor=white&labelColor=263833
-[repo-stars]: https://github.com/remixmessi/lullomi
-[repo-forks]: https://github.com/remixmessi/lullomi/forks
-[repo-issues]: https://github.com/remixmessi/lullomi/issues?q=is%3Aissue%20state%3Aopen
+[repo-stars]: https://github.com/Lullomi/lullomi
+[repo-forks]: https://github.com/Lullomi/lullomi/forks
+[repo-issues]: https://github.com/Lullomi/lullomi/issues?q=is%3Aissue%20state%3Aopen
 
 [preview-editor]: doc/UI原型/第二版/设计图/14-写作台%20·%20辅助.png
 [preview-library]: doc/UI原型/第二版/设计图/05-作品书架.png
