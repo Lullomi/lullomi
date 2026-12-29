@@ -5,19 +5,53 @@
 ## 开始改动
 
 1. 从仓库根目录核对文件和已有改动。若有 Git，运行下方命令，确认顶层路径是本项目。若仅有文件副本，先记录目标文件的原文或摘要，交付前逐项比对。不要为做检查而初始化 Git、改远端或清理工作区。
-2. 每次只解决一个问题。先写[变更说明](#变更说明)，再做最小必要修改。只改直接相关的文件和段落，保留必要的测试、契约和迁移。无关重构、格式化和依赖升级另行处理。
-3. 先复现失败或写出验收断言，再改实现。按[变更类型](doc/09-项目目录与开发规范.md#5-每次变更与验证)选检查和同步文件。只改文档时做静态核对，不启动应用或数据库。
+2. 准备贡献时，先按 [Fork 与 PR](#fork-与-pr) 核对个人 Fork 和远端，在本地创建并切换到功能分支。评审修订切回原功能分支。不要在 `main` 上开发后再复制到其他工作区提交。
+3. 在该分支先写[变更说明](#变更说明)，再做最小必要修改。每次只解决一个问题，保留必要的测试、契约和迁移。无关重构、格式化和依赖升级另行处理。
+4. 先复现失败或写出验收断言，再改实现。按[变更类型](doc/09-项目目录与开发规范.md#5-每次变更与验证)选检查和同步文件。只改文档时做静态核对，不启动应用或数据库。
 
 ~~~sh
 git rev-parse --show-toplevel
+git remote -v
 git status --short --branch --untracked-files=all
 git diff --stat
 git diff --cached --stat
 ~~~
 
+## Fork 与 PR
+
+**先创建或复用个人 Fork，再在本地功能分支开发和提交。[只向个人 Fork 推送](#只向个人-fork-推送)，然后[从个人 Fork 的功能分支向上游 `Lullomi/lullomi` 的 `main` 发起 PR](#从个人-fork-向上游发起-pr)。**
+
+仓库所有者、管理员、协作者和助手均适用。禁止在上游创建功能分支（包括通过网页创建）、直接向上游推送、从上游同仓分支提 PR 或绕过 PR 合并。
+
+### 准备个人 Fork
+
+在 GitHub 核对登录账号、仓库可见范围和 Fork 的上游归属。以下示例约定 `origin` 指向个人 Fork，`upstream` 指向上游 `Lullomi/lullomi`。请以实际仓库地址为准，远端名称本身不能证明仓库归属。
+
+**新克隆**　从个人 Fork 页面复制克隆地址，替换示例中的 `YOUR-ACCOUNT/YOUR-FORK`。Fork 仓库名可以与上游不同。
+
+~~~sh
+git clone https://github.com/YOUR-ACCOUNT/YOUR-FORK.git lullomi
+cd lullomi
+git remote add upstream https://github.com/Lullomi/lullomi.git
+~~~
+
+**已有克隆**　用 `git remote -v` 和 `git branch -vv` 核对地址与跟踪关系，保留已有分支和工作区改动。若 `origin` 指向上游，禁止向它推送。获准调整且 `upstream` 未占用时，可将原 `origin` 重命名为 `upstream`，再将个人 Fork 添加为 `origin`。确认远端与上述约定一致后再使用下方命令。
+
+### 在本地功能分支开发和提交
+
+`git fetch upstream` 更新本地记录的上游基线。`git switch` 以 `upstream/main` 为起点，只在本地创建并切换到 `docs/clarify-fork-workflow`。`--no-track` 避免新分支自动跟踪上游的 `main`。这两步都不会在 GitHub 创建分支。其他任务请替换分支名。
+
+~~~sh
+git fetch upstream
+git switch --no-track -c docs/clarify-fork-workflow upstream/main
+git status --short --branch --untracked-files=all
+~~~
+
+核对当前分支后，在同一工作区写 `spec.md`、修改、验证并完成[提交前检查](#提交前检查)。
+
 ## 变更说明
 
-每项独立变更必须先创建 `specs/changes/<变更名>/spec.md`，代码、配置、测试和纯文档修改都适用。同一变更的评审修订更新原文件，新变更另建目录，不覆盖历史记录。参见[本次规范变更示例](specs/changes/contribution-rules/spec.md)。
+每项独立变更必须先创建 `specs/changes/<变更名>/spec.md`，代码、配置、测试和纯文档修改都适用。同一变更的评审修订更新原文件，新变更另建目录，不覆盖历史记录。参见[本次规范变更示例](specs/changes/clarify-fork-workflow/spec.md)。
 
 - **目的与范围**　写明问题、最小改动范围及保持不变的行为。功能和修复关联 SD、批次和用例，工作流另列 W 批次与能力编号。纯规范变更写适用范围。
 - **验收条件**　列出可核对的预期结果，涉及行为变化时包含成功与拒绝路径。
@@ -30,23 +64,49 @@ git diff --cached --stat
 - **产物**　检查 [.gitignore](.gitignore) 之外的新增文件，排除本地配置、虚拟环境、缓存、附件卷、数据库转储和备份。保留经核对的依赖锁、迁移和版本化接口快照。涉及镜像时同时核对 [.dockerignore](.dockerignore) 的构建范围。
 - **证据**　按本次退出状态、断言及新生成的结果判定。保留失败原因与复测结果。旧日志、旧快照、跳过的测试不能证明本次通过。
 
-先按[提交要求](#fork-与-pr)核实 Fork 和功能分支，运行 `git diff --check`，另查未跟踪文件。获准提交后精确暂存，核对差异与本次 `spec.md` 一致。下例仅适用于本次规范变更，其他任务按实际路径替换。若有其他改动已暂存，先分清归属，避免混入提交。
+先按[提交要求](#fork-与-pr)核实 Fork 和功能分支，运行 `git diff --check`，另查未跟踪文件。获准提交后精确暂存，核对差异与本次 `spec.md` 一致。下例只列出本次规范变更的文件，其他任务按实际路径替换。若有其他改动已暂存，先分清归属，避免混入提交。
 
 ~~~sh
-git add -- specs/changes/contribution-rules/spec.md AGENTS.md CLAUDE.md CONTRIBUTING.md doc/09-项目目录与开发规范.md
+git add -- specs/changes/clarify-fork-workflow/spec.md AGENTS.md CLAUDE.md CONTRIBUTING.md README.md doc/09-项目目录与开发规范.md
 git diff --cached --check
 git diff --cached --stat
 git diff --cached
 git status --short --untracked-files=all
 ~~~
 
-## Fork 与 PR
+确认暂存区只含本次变更说明及配套改动后，在当前本地功能分支提交。提交后再次检查工作区，区分原有改动和本次遗漏，保留无关文件。
 
-**所有人必须先 Fork，再从 Fork 的功能分支向上游创建 PR。** 仓库所有者、协作者和助手均适用。禁止直接推送上游、从上游同仓分支提 PR 或绕过 PR 合并。
+~~~sh
+git commit -m "docs 说明个人 Fork 的推送目标和 PR 方向"
+git status --short --branch --untracked-files=all
+~~~
 
-1. 创建或复用本人已有的 Fork，核实可见范围、操作账号、上游和目标分支。确认 `origin` 指向个人 Fork、`upstream` 指向上游，从上游目标分支建立功能分支。
-2. 完成[提交前检查](#提交前检查)，将本次 `spec.md` 与配套改动一起提交。检查新增提交的完整历史，防止已删除的私稿或凭据随历史外发。仅向个人 Fork 推送功能分支。
-3. 从该分支向上游目标分支创建 PR，按 [PR 要求](#pr-要求)填写正文并链接本次 `spec.md`。评审修订在原分支更新。缺少变更说明或来源不符合要求的 PR 不得合并。
+## 只向个人 Fork 推送
+
+检查新增提交的完整历史，防止已删除的私稿或凭据随历史外发。核对当前分支，确认所有推送地址最终都指向自己的 Fork。任一地址指向或重定向到上游，或无法确认归属时，停止推送。
+
+~~~sh
+git branch --show-current
+git remote get-url --push --all origin
+git log -p upstream/main..HEAD
+~~~
+
+确认无误并获准推送后，首次推送在个人 Fork 创建同名功能分支。`--set-upstream` 设置本地分支的跟踪关系，命令中的 `origin` 指定推送目标。
+
+~~~sh
+git push --set-upstream origin docs/clarify-fork-workflow
+~~~
+
+## 从个人 Fork 向上游发起 PR
+
+在 GitHub 创建跨仓库 PR，逐项核对以下选择。
+
+| 方向 | 仓库 | 分支 |
+| --- | --- | --- |
+| 来源（head repository / compare） | `YOUR-ACCOUNT/YOUR-FORK` | `docs/clarify-fork-workflow` |
+| 目标（base repository / base） | `Lullomi/lullomi` | `main` |
+
+按 [PR 要求](#pr-要求)填写正文并链接本次 `spec.md`。评审修订继续在原本地功能分支提交，推送到个人 Fork 的原分支，已有 PR 会自动更新。缺少变更说明或来源不符合要求的 PR 不得合并。
 
 没有 Git 元数据、无法 Fork 或缺少上游信息时，保留本地改动并说明阻塞，不能绕过流程提交。助手仅在用户授权范围内执行远端操作、提交、合并或发布。
 
@@ -75,8 +135,9 @@ PR 正文至少包含以下五项。命令和证据使用仓库相对路径。
 | 已知风险或未验证内容 | 失败与复测结果、未测原因、兼容性、回退方式及下一步 |
 | 相关 Issue | 编号或链接，没有则注明“无” |
 
-合并前逐项确认：
+合并前逐项确认以下条件。
 
+- [ ] PR 来源为贡献者个人 Fork 的功能分支，目标为 `Lullomi/lullomi` 的 `main`。
 - [ ] PR 不超过 3 个 commit，且都针对同一问题。
 - [ ] 每个 commit 职责单一。
 - [ ] 不含无关文件、个人数据或未授权素材。
@@ -84,9 +145,10 @@ PR 正文至少包含以下五项。命令和证据使用仓库相对路径。
 
 ## Agent 贡献要求
 
-AI Agent 与人类贡献者遵守相同标准，另须做到：
+AI Agent 与人类贡献者遵守相同标准，并遵循以下要求。
 
 - 只修改当前任务必需的文件和段落，不覆盖或回退用户及其他作者的无关改动。
+- 开工时核对用户当前工作区、分支和远端。若使用独立工作区，交付时说明提交所在分支和原工作区的剩余改动，不擅自清理。
 - 在 PR 中列出实际执行的命令、结果和未验证部分。不得伪造测试、构建、真机验证或评审结果。
 - 不提交 Agent 临时文件、缓存、调试脚本或工具生成的个人数据。
 - 使用 `cherry-pick` 或重放他人提交时保留原作者信息。修改作者邮箱前必须获得明确确认。
