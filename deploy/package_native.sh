@@ -11,12 +11,6 @@ output_dir=$2
 script_dir=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 root=$(CDPATH='' cd "$script_dir/.." && pwd -P)
 
-case "$(uname -s)" in
-    Linux) platform=linux ;;
-    Darwin) platform=macos ;;
-    *) echo '仅支持在 Linux 或 macOS 运行器生成原生部署包。' >&2; exit 1 ;;
-esac
-
 # 与构建及发布步骤一致，按字节替换，避免依赖运行器的 locale。
 safe_tag=$(printf '%s' "$release_tag" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/-/g')
 case "$safe_tag" in
@@ -42,7 +36,8 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-archive="$output_dir/lullomi-$safe_tag-native-$platform.tar.gz"
+# Linux 和 macOS 共用源码包，沿用已有的 Linux 下载文件名。
+archive="$output_dir/lullomi-$safe_tag-native-linux.tar.gz"
 git -C "$root" archive \
     --format=tar \
     --prefix="lullomi-$safe_tag/" \

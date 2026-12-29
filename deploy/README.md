@@ -111,15 +111,15 @@ COMMIT;
 
 ## GitHub Releases 部署产物
 
-[部署产物工作流](../.github/workflows/release-artifacts.yml)在面向 `main` 的 PR、`main` 推送、手动触发和发布 Release 时，按事件提交 SHA 验证打包。只有发布 Release 才会附加两个原生源码包和四个 Docker 镜像归档。镜像不推送到镜像仓库。
+[部署产物工作流](../.github/workflows/release-artifacts.yml)在面向 `main` 的 PR、`main` 推送、手动触发和发布 Release 时，按事件提交 SHA 验证打包。只有发布 Release 才会附加一个原生源码包和四个 Docker 镜像归档。镜像不推送到镜像仓库。
 
-原生包目录、六个文件名和 Docker 镜像标签使用同一版本号。转换时固定 `LC_ALL=C`，保留 `[A-Za-z0-9._-]`，其余每个字节替换为一个 `-`。例如 `v1.2.3-版` 中的 `版` 占三个 UTF-8 字节，转换后为 `v1.2.3----`。转换结果须以字母、数字或下划线开头，最长 128 个字符。GitHub Release 保留原始标签。
+原生包目录、五个文件名和 Docker 镜像标签使用同一版本号。转换时固定 `LC_ALL=C`，保留 `[A-Za-z0-9._-]`，其余每个字节替换为一个 `-`。例如 `v1.2.3-版` 中的 `版` 占三个 UTF-8 字节，转换后为 `v1.2.3----`。转换结果须以字母、数字或下划线开头，最长 128 个字符。GitHub Release 保留原始标签。
 
 重跑上传任务时，工作流先检查同名资产是否上传完成，再逐字节比对。遇到占位资产、下载失败或内容冲突时停止，不覆盖已有文件。全部核对通过后才补传缺失文件。若只有上传失败，优先重跑失败的任务，复用原构建产物。重新构建的镜像即使来自同一提交，文件内容也可能不同。
 
 ### Linux 和 macOS 原生包
 
-按系统下载 `lullomi-<版本>-native-linux.tar.gz` 或 `lullomi-<版本>-native-macos.tar.gz`，解压后在版本目录按[整站启动脚本](#整站启动脚本)配置和运行。包内含源码、部署说明和 SQL。首次启动仍需 Python 3.13、uv、Node.js 24、npm 和 PostgreSQL 服务器。可用 `start`、`stop` 和 `restart`。`update` 需要 Git 工作树。升级时保留原有 `config.conf` 和 `var/native/`，核对数据库、密钥和附件路径后再启动。
+Linux 和 macOS 都下载 `lullomi-<版本>-native-linux.tar.gz`。这份源码包在 Linux 上生成，包含启动脚本、部署说明和 SQL。解压后在版本目录按[整站启动脚本](#整站启动脚本)配置和运行。首次启动仍需 Python 3.13、uv、Node.js 24、npm 和 PostgreSQL 服务器。可用 `start`、`stop` 和 `restart`。`update` 需要 Git 工作树。升级时保留原有 `config.conf` 和 `var/native/`，核对数据库、密钥和附件路径后再启动。
 
 ### 导入 Docker 镜像
 

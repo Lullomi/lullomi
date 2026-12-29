@@ -17,18 +17,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  native:
-    name: Native package (${{ matrix.platform }})
-    runs-on: ${{ matrix.runner }}
+  build-native:
+    name: Build shared native package
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: ubuntu-24.04
-            platform: linux
-          - runner: macos-15
-            platform: macos
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,24 +33,33 @@ jobs:
         run: |
           sh -n lullomi.sh
           sh deploy/test_lullomi.sh
-      - name: Build and inspect native package
+      - name: Build native package
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
+        run: sh deploy/package_native.sh "$RELEASE_TAG" "$RUNNER_TEMP/release-assets"
+      - &inspect-native
+        name: Inspect shared native package
+        id: inspect
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
         run: |
           set -eu
-          package_path="$(sh deploy/package_native.sh "$RELEASE_TAG" "$RUNNER_TEMP/release-assets")"
           safe_tag="$(printf '%s' "$RELEASE_TAG" | LC_ALL=C sed 's/[^A-Za-z0-9._-]/-/g')"
           root="lullomi-$safe_tag"
-          extract_dir="$RUNNER_TEMP/native-package-check"
-          mkdir -p "$extract_dir"
-          tar -xzf "$package_path" -C "$extract_dir"
+          archive="$RUNNER_TEMP/release-assets/$root-native-linux.tar.gz"
+          gzip -t "$archive"
+          extract_dir="$(mktemp -d "$RUNNER_TEMP/native-package.XXXXXX")"
+          tar -xzf "$archive" -C "$extract_dir"
           cd "$extract_dir/$root"
-          for file in lullomi.sh deploy/native.py deploy/config.conf.example \
+          for file in lullomi.sh deploy/test_lullomi.sh deploy/native.py deploy/config.conf.example \
             apps/lullomi-server/uv.lock apps/lullomi-web/package-lock.json sql/01-lullomi-schema.sql; do
-            test -s "$file"
+            if [ ! -f "$file" ] || [ ! -s "$file" ]; then
+              echo "原生包缺少必需文件或文件为空：$file" >&2
+              exit 1
+            fi
           done
           for private_path in .git config.conf deploy/.env var/native; do
-            if [ -e "$private_path" ]; then
+            if [ -e "$private_path" ] || [ -L "$private_path" ]; then
               echo "原生包意外包含私有配置：$private_path" >&2
               exit 1
             fi
@@ -66,12 +67,36 @@ jobs:
           ./lullomi.sh --help > "$RUNNER_TEMP/native-help.txt"
           grep -F '用法：./lullomi.sh start|stop|restart|update' "$RUNNER_TEMP/native-help.txt"
           sh deploy/test_lullomi.sh
+          printf 'archive=%s\n' "$archive" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: native-${{ matrix.platform }}
-          path: ${{ runner.temp }}/release-assets/*.tar.gz
+          name: native-linux
+          path: ${{ steps.inspect.outputs.archive }}
           if-no-files-found: error
           retention-days: 7
+
+  native:
+    name: Native package (${{ matrix.platform }})
+    needs: build-native
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux
+          - runner: macos-15
+            platform: macos
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: native-linux
+          path: ${{ runner.temp }}/release-assets
+      - *inspect-native
 
   docker:
     name: Docker images (${{ matrix.arch }})
@@ -141,9 +166,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          pattern: native-*
+          name: native-linux
           path: release-assets
-          merge-multiple: true
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: docker-*
@@ -161,7 +185,6 @@ jobs:
           upload_files=()
           for file in \
             "lullomi-$safe_tag-native-linux.tar.gz" \
-            "lullomi-$safe_tag-native-macos.tar.gz" \
             "lullomi-server-$safe_tag-linux-amd64.tar.gz" \
             "lullomi-site-$safe_tag-linux-amd64.tar.gz" \
             "lullomi-server-$safe_tag-linux-arm64.tar.gz" \
@@ -186,5 +209,5 @@ jobs:
           if [ "${#upload_files[@]}" -gt 0 ]; then
             gh release upload "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" "${upload_files[@]}"
           else
-            echo '六个 Release 资产均已逐字节核对，未替换任何文件。'
+            echo '五个 Release 资产均已逐字节核对，未替换任何文件。'
           fi
