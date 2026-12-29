@@ -1049,3 +1049,75 @@ def test_old_budget_never_creates_a_new_discussion(chat):
     assert not m.IdempotencyRecord.objects.filter(request_key="same-key").exists()
     a.call("POST", URL, a.turn, 202, key="same-key")
     assert m.Task.objects.get().input_refs["context_chars"] == 991808
+
+
+def anthropic_turn(chat, settings, window, output=None):
+    settings.MODEL_ENDPOINTS = ("http://127.0.0.1:8123",)
+    connection = chat.call(
+        "POST",
+        "/connections",
+        {
+            "name": "策划测试",
+            "protocol": "anthropic_messages",
+            "model_name": "demo",
+            "endpoint": settings.MODEL_ENDPOINTS[0],
+            "settings": {"context_window": window, "max_tokens": output},
+        },
+        201,
+    )
+    return chat.turn | {"model_profile_id": connection["model_profile_id"]}
+
+
+@pytest.mark.parametrize("window", [8192, 4096, 2048])
+def test_anthropic_discussion_rejects_overflow_before_queue(chat, settings, window):
+    data = anthropic_turn(chat, settings, window)
+    if window == 8192:
+        data["question"] = "潮" * 3500
+    for path in (URL + "/context/preview", URL):
+        assert chat.call("POST", path, data, 413)["code"] == "narrow_selection"
+    assert not m.Task.objects.exists() and not m.ModelCall.objects.exists()
+
+
+@pytest.mark.parametrize(
+    "window,output,limit", [(8192, None, 4096), (8192, 512, 7680), (None, None, 64000)]
+)
+def test_anthropic_discussion_preview_and_dispatch(chat, settings, window, output, limit):
+    data = anthropic_turn(chat, settings, window, output)
+    view = chat.call("POST", URL + "/context/preview", data)
+    assert view["limit"] == limit
+    task = chat.call("POST", URL, data | {"context_hash": view["context_hash"]}, 202)
+    assert m.Task.objects.get(id=task["task_id"]).input_refs["context_chars"] == limit
+    assert tick() and len(chat.calls) == 1
+    assert len(encode(chat.calls[0])) == view["after_chars"] <= limit
+
+
+def test_anthropic_budget_covers_discussion_compaction_and_tools(chat, settings, monkeypatch):
+    data = anthropic_turn(chat, settings, 8192)
+    chat.answer["reply"] = "灯塔" + "潮" * 3000
+    first = chat.call("POST", URL, data, 202)
+    assert tick()
+    data.update(previous_id=first["task_id"], tools=True)
+    view = chat.call("POST", URL + "/context/preview", data)
+    assert view["covered"] == 1 and view["after_chars"] <= view["limit"] == 4096
+    sizes = []
+
+    def lookup(conn, profile, prompt, delta):
+        sizes.append(provider.context_size(conn.protocol, profile, prompt))
+        assert provider._request(conn.protocol, profile, prompt)[0]["max_tokens"] == 4096
+        if len(sizes) == 1:
+            return provider.ToolBatch(
+                [
+                    {
+                        "id": "x",
+                        "type": "function",
+                        "function": {"name": "search_history", "arguments": '{"query":"灯塔"}'},
+                    }
+                ]
+            ), {}
+        assert "灯塔" in prompt.messages[-1]["content"]
+        return json.dumps(chat.answer), {}
+
+    monkeypatch.setattr(provider, "complete", lookup)
+    key = chat.call("POST", URL, data | {"context_hash": view["context_hash"]}, 202)["task_id"]
+    assert tick() and chat.call("GET", URL + "/" + key)["status"] == "completed"
+    assert len(sizes) == 2 and view["after_chars"] == sizes[0] < sizes[1] <= view["limit"]

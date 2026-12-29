@@ -230,6 +230,10 @@ def _authorization(uid, pid, refs, targets):
             ).lock_version
         )
     # 核准范围包含本轮固定提示词。旧 Worker 无法复核新快照，因此会在外发前拒绝。
+    if "study_prompt" in refs:
+        from .study_agent import instructions
+
+        state.append(["study_prompt", digest(instructions(refs["dims"]))])
     if "planning_prompt" in refs:
         state.append(["planning_prompt", refs["planning_prompt"]])
     return digest(state)
@@ -240,6 +244,13 @@ def validate(t):
     one(m.Account, id=uid, account_kind="author")
     permission(uid, t.project_id)
     refs = t.input_refs
+    if t.kind == "study" and t.status not in ("completed", "cancelled"):
+        require(
+            refs.get("study_prompt"),
+            409,
+            "study_preview_required",
+            "拆书要求已更新，请重新预览并确认。",
+        )
     if t.status not in ("completed", "cancelled") and (
         refs.get("plan") or refs.get("workflow_version_id") or refs.get("skill_version_id")
     ):

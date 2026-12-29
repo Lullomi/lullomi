@@ -5063,6 +5063,8 @@ export interface components {
         RunStart: {
             /** Preview Id */
             preview_id: string;
+            /** Confirmed Calls */
+            confirmed_calls?: number | null;
         };
         /** RunPreview */
         RunPreview: {
@@ -7687,6 +7689,9 @@ export interface components {
             endpoint_version: number;
             keys: string[];
             source_characters: number;
+            part_count: number;
+            estimated_calls: number;
+            requires_call_confirmation: boolean;
             dims: {
                 [key: string]: string;
             };

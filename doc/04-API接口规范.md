@@ -96,7 +96,7 @@ SD-23、24，A10、U12。沿用个人会话、写请求 CSRF 和有效连接归�
 
 续聊或建书先锁作者再锁末轮。默认 `mode=continue` 接受已完成、已失败、已取消的末轮。`fork` 从本人任一已完成轮分支，保留原后续。`steer` 在同一事务停止排队或运行的末轮并登记重写后的完整问题，失败时原任务不变。并发续聊和建书仅一个成功，过期返回 `409 discussion_changed`，状态不符返回 `409 discussion_pending`。账号禁止外发或地址未授权返回 403，跨账号返回 404，目标换版、外发内容与预览不符或旧回复授权失效返回 409。排队已满返回 429。外部结果不明保留 `uncertain`，不自动重发。
 
-新书对话的预览和发送都从模型管理读取配置。`profile_version` 取所选模型的 `lock_version`，仅有别名变化时允许沿用旧版本。`limit` 按 `context_window` 减去明确设置的 `max_tokens` 计算，未设置窗口时采用原默认 64000 字符。按字符估算输入，具体 Token 数以服务商为准。`compact=true` 手动整理早期问答。自动压缩在接近预算时触发，保留原历史、当前草案和锁定项。即使不带历史也无法容纳时返回 413。选择 `tools=true` 时，最多三轮只读检索、四次模型请求。旧客户端未传工具、压缩和预览校验值时仍可按默认方式连续对话。
+新书对话的预览和发送都从模型管理读取配置。`profile_version` 取所选模型的 `lock_version`，仅有别名变化时允许沿用旧版本。`limit` 按 `context_window` 扣除请求实际预留的输出计算。显式设置的 `max_tokens` 优先，Anthropic Messages 未设置时预留 4096。只有未设置窗口时才采用 64000 字符。按字符估算输入，具体 Token 数以服务商为准。`compact=true` 手动整理早期问答。自动压缩在接近预算时触发，保留原历史、当前草案和锁定项。即使不带历史也无法容纳时返回 413。选择 `tools=true` 时，最多三轮只读检索、四次模型请求。旧客户端未传工具、压缩和预览校验值时仍可按默认方式连续对话。
 
 新请求省略 `context_chars`。旧页面若显式发送该字段（原范围 4096～120000 的整数），仅允许找回本人在原路径下的已提交请求。
 
@@ -392,6 +392,12 @@ SSE 事件按任务单调编号。事件类型包括 queued、started、node_sta
 | GET R/report、GET R/evidence/{evidence_id}、POST R/exports | 报告及 Markdown 导出可指定查询参数 generation，默认最新。返回 coverage、completed_parts、partial、gaps、statistics、findings。缺原件可读历史报告，原文对读不可用。无对应报告返回 404，导出需幂等键 |
 | POST R/notes | 传 finding_id、title、body 和可选 tags。返回 asset_id，初始无作品授权 |
 
+POST S/preview 返回 `part_count`（所有分片数）、`estimated_calls`（非空分片数，不含手动补跑）和 `requires_call_confirmation`。预计调用达到 100 次，或任一章预计至少调用 10 次且达到常规片数的 4 倍时，额外确认标志为 true。常规片数按每片 6000 个码点向上取整，至少为 1。此时 POST S/runs 还须传与预览次数一致的整数 `confirmed_calls`，缺失或次数不符返回 422 study_calls_unconfirmed，不建任务。该字段参与幂等校验，省略或 null 沿用原请求指纹。
+
+预览与提交绑定内置「析墨」本次使用的系统指令摘要。调用方无须提交智能体 ID 或提示词。segmentation 为 paragraph-v1 或 paragraph-v2 加冒号和正文容量，客户端将其视为只读策略标识。按模型配置扣除预留输出、完整系统指令、模板和消息开销后无法容纳最小正文时，返回 422 required_context_too_long，message 给出按字符估算的最低输入容量和当前可用容量，不截短指令或创建任务。Anthropic 未填 max_tokens 时预留 4096，与实际请求一致。预览后指令变化须重新确认，已入队的新任务在外发前复核不通过时变为 stale。
+
+未记录 `study_prompt` 的旧任务不再外发。Worker 领取后将其标为 stale。旧暂停和失败任务只可取消，继续或重试返回 409 study_preview_required。作者须重新预览和确认，已有冻结报告照常读取。
+
 GET R 的 `awaiting_response` 仅在已暂停且当前代次仍有有效租约内的在途调用时为 true。暂停后允许该请求收尾并计量，不再发布接收量、写入分析结果或派发下一片。页面每两秒重读进度，等调用结束后按 `allowed_actions` 显示可用操作。同一代暂停轮询保留尚未读完的历史列表和部分报告，切换任务或恢复到新一代后丢弃迟到响应。继续会重新发送中断的非空片段，可能再次计费。结果不明时不能继续，返回 409 uncertain。
 
 GET R 增加整数 `received_characters`，表示当前代次正在处理的分片最近一次上报的模型输出字符数。等待首字、切换分片、排队或已停止时为 0。计数用于反馈，不能代替已完成片数、Token 用量或覆盖范围。GET R 在同一条数据库查询中读取任务状态、排队原因与有效事件最大序号 `last_seq`，没有事件时返回 0。GET R/events 仍按会话、参考书、运行记录校验归属，以该序号作为 Last-Event-ID 续读后续事件。拆书订阅不返回原始 delta。新增事件如下。
@@ -403,7 +409,7 @@ GET R 增加整数 `received_characters`，表示当前代次正在处理的分�
 | study_part_receiving | chapter_key、part_no、characters | 只统计与当前代次、章键和运行中片号一致的接收量。首个非空增量立即上报，此后每两秒至多一次 |
 | study_part_failed | chapter_key、part_no、reason | 非空正文返回空数组时标记 study_no_findings，保留缺口并继续处理后面的选中分片 |
 
-空数组缺口在本轮结束时使任务进入 failed，queue_reason 为 study_no_findings。有已完成分片时可读部分报告。非数组、越界维度或缺少有效结论时立即停止，原因为 invalid_study_response。中途失联、响应超时等导致外发结果不明时，运行中的任务进入 uncertain，已暂停的任务保持暂停且只可取消。刷新、重连只读取状态，不重复提交。
+空数组缺口在本轮结束时使任务进入 failed，queue_reason 为 study_no_findings。有已完成分片时可读部分报告。非数组、越界维度或缺少有效结论时立即停止，原因为 invalid_study_response。模型请求工具、Anthropic 返回 server_tool_use 或 Responses 返回 web_search_call 时以 tool_not_allowed 停止，不发布分析结果或追加调用。JSON 与 SSE 均校验，已知用量保留。中途失联、响应超时等导致外发结果不明时，运行中的任务进入 uncertain，已暂停的任务保持暂停且只可取消。刷新、重连只读取状态，不重复提交。
 
 GET R/report 的每条结论含等长的 evidence_ids 与 evidence_chapters，按当次目录章序及引文位置排列，一一对应证据 ID 和章节键。无可核实证据时两者均为空数组。按 GET R 的 chapters 对照标题和原序号。原件可用时才请求 GET R/evidence/{evidence_id} 核对引文。历史报告只读，不从后续代次补配对。
 

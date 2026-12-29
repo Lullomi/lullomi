@@ -105,6 +105,7 @@ class ChatRequest:
     tools: list[dict]
     # 仅本次工具循环共享，不放进可恢复历史、日志或其他协议的消息。
     thinking: dict[tuple, list[dict]] = field(default_factory=dict, repr=False, compare=False)
+    allow_native_search: bool = True
 
 
 @dataclass(frozen=True)
@@ -472,9 +473,26 @@ def _replay_blocks(profile, prompt):
     }
 
 
+ANTHROPIC_DEFAULT_OUTPUT = 4096
+
+
+def input_budget(protocol: str, profile) -> int | None:
+    settings = model_settings(profile)
+    if protocol == "anthropic_messages" and settings.context_window and not settings.max_tokens:
+        return settings.context_window - ANTHROPIC_DEFAULT_OUTPUT
+    return settings.input_limit
+
+
+def request_settings(profile, prompt):
+    settings = model_settings(profile)
+    if isinstance(prompt, ChatRequest) and not prompt.allow_native_search:
+        return settings.model_copy(update={"native_web_search": False})
+    return settings
+
+
 def context_size(protocol: str, profile, prompt: str | ChatRequest) -> int:
     # 沿用本地字符估算。仅计算此次目标实际携带的工具和思考回放。
-    tools = native_tools(protocol, model_settings(profile))
+    tools = native_tools(protocol, request_settings(profile, prompt))
     if isinstance(prompt, str):
         return len(prompt) + (len(encode(tools)) if tools else 0)
     payload = {"messages": prompt.messages, "tools": prompt.tools + tools}
@@ -484,7 +502,7 @@ def context_size(protocol: str, profile, prompt: str | ChatRequest) -> int:
 
 
 def check_window(protocol: str, profile, prompt: str | ChatRequest, task_limit=None) -> None:
-    limit = model_settings(profile).input_limit
+    limit = input_budget(protocol, profile)
     if limit is None and task_limit is None:
         return
     size = context_size(protocol, profile, prompt)
@@ -500,7 +518,7 @@ def check_window(protocol: str, profile, prompt: str | ChatRequest, task_limit=N
 def _request(protocol: str, profile, prompt: str | ChatRequest) -> tuple[dict, str | None]:
     check_window(protocol, profile, prompt)
     body, suffix = _base_request(protocol, profile, prompt)
-    apply_options(protocol, model_settings(profile), body)
+    apply_options(protocol, request_settings(profile, prompt), body)
     return body, suffix
 
 
@@ -525,7 +543,7 @@ def _base_request(protocol: str, profile, prompt: str | ChatRequest) -> tuple[di
         system, converted = _anthropic_messages(messages, _replay_blocks(profile, prompt))
         body = {
             "model": profile.model_name,
-            "max_tokens": 4096,
+            "max_tokens": ANTHROPIC_DEFAULT_OUTPUT,
             "stream": True,
             "messages": converted,
         }
@@ -719,6 +737,25 @@ def _finish_tool_batch(interactive: bool, calls: list[dict], usage: dict) -> tup
     return ToolBatch(calls), usage
 
 
+def _hosted_tool(protocol, frame):
+    """检查服务端工具的增量和终态记录，不扫描模型生成的文本。"""
+    if protocol == "anthropic_messages":
+        message = frame.get("message") or frame
+        blocks = [frame.get("content_block") or {}, *(message.get("content") or [])]
+        return any(
+            block.get("type") == "server_tool_use" or block.get("type", "").endswith("_tool_result")
+            for block in blocks
+        )
+    if protocol == "openai_responses":
+        response = frame.get("response") or frame
+        items = [frame.get("item") or {}, *(response.get("output") or [])]
+        return frame.get("type", "").startswith("response.web_search_call.") or any(
+            item.get("type", "").endswith("_call") and item["type"] != "function_call"
+            for item in items
+        )
+    return False
+
+
 def complete(
     conn, profile, prompt: str | ChatRequest, delta, session_id: str | None = None
 ) -> tuple[str | ToolBatch, dict]:
@@ -757,6 +794,8 @@ def _complete(conn, profile, prompt, delta, session_id, usage):
         else:
             headers["Authorization"] = "Bearer " + secret
     interactive = isinstance(prompt, ChatRequest)
+    forbid_search = interactive and not prompt.allow_native_search
+    hosted_tool = False
     if protocol == "google_interactions":
         headers["Api-Revision"] = "2026-05-20"
     body, model_suffix = _request(protocol, profile, prompt)
@@ -826,6 +865,8 @@ def _complete(conn, profile, prompt, delta, session_id, usage):
             _collect_usage(protocol, usage, result)
             if result.get("error") is not None:
                 raise ModelOutcomeUnknown
+            if forbid_search:
+                require(not _hosted_tool(protocol, result), 502, "tool_not_allowed")
             if protocol in ("openai_compatible", "opencode_go"):
                 choice = result["choices"][0]
                 require(
@@ -982,6 +1023,9 @@ def _complete(conn, profile, prompt, delta, session_id, usage):
                 break
             event = json.loads(raw)
             _collect_usage(protocol, usage, event)
+            # 继续读取结束帧的用量，流中断仍按结果不明处理。
+            if forbid_search and _hosted_tool(protocol, event):
+                hosted_tool = True
             if event.get("error") is not None:
                 raise ModelOutcomeUnknown
             if protocol in ("openai_compatible", "opencode_go"):
@@ -1309,6 +1353,7 @@ def _complete(conn, profile, prompt, delta, session_id, usage):
         done = done or response_done
         if not done:
             raise EOFError("stream interrupted")
+        require(not hosted_tool, 502, "tool_not_allowed")
         if pending:
             return _finish_tool_batch(
                 interactive, [pending[index] for index in sorted(pending)], usage
@@ -1317,6 +1362,7 @@ def _complete(conn, profile, prompt, delta, session_id, usage):
     elif protocol == "anthropic_messages":
         if not done:
             raise EOFError("stream interrupted")
+        require(not hosted_tool, 502, "tool_not_allowed")
         require(finish in (None, "end_turn", "tool_use"), 502, "incomplete_response")
         if pending_anthropic:
             calls = []

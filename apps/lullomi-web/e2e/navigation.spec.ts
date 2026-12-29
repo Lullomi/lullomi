@@ -184,6 +184,7 @@ async function openStudyPreview(page: Page, count: number) {
   const preview = await holdResponse(page, studyUrl + '/preview', { json: {
     version_id: 'v1', preview_id: 'preview', keys: chapters.map((ch) => ch.chapter_key),
     dims: { 世界观: '背景' }, source_characters: count * 2200, model_name: profile.model_name,
+    part_count: count, estimated_calls: count, requires_call_confirmation: count >= 100,
     endpoint: 'https://example.org/v1',
   } })
   await button(page, '预览拆书范围').click()
@@ -202,11 +203,15 @@ async function expectStudyProgressLoading(page: Page) {
 
 test('拆书预览、确认和首次读取进度连续反馈，提交失败保留弹窗供重试', async ({ page }) => {
   await openStudyPreview(page, 1369)
+  await expect(page.getByText(/共 1369 片，预计调用模型 1369 次/)).toBeVisible()
+  await expect(button(page, '确认并开始拆书')).toBeDisabled()
+  await page.getByLabel(/我已确认预计调用 1369 次/).check()
   const dialog = page.getByRole('dialog', { name: '确认拆书' })
   const startUrl = studyUrl + '/runs'
   const failed = await holdResponse(page, startUrl, { status: 503, json: { message: '暂时无法提交' } })
   await button(page, '确认并开始拆书').click()
   const first = await failed.requested
+  expect(first.postDataJSON().confirmed_calls).toBe(1369)
   await page.keyboard.press('Escape')
   const submitting = dialog.getByRole('button', { name: '正在提交拆书任务…' })
   await expect(submitting).toBeDisabled()

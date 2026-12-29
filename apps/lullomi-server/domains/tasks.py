@@ -123,7 +123,15 @@ def summary(t, *, last_seq=None):
             actions.append("skip")
     if t.status == "paused" and engine.unresolved_calls(t.id):
         actions = ["cancel"]
-    return fields(t, "status generation kind chapter_id queue_reason") | {
+    result = fields(t, "status generation kind chapter_id queue_reason")
+    if (
+        t.kind == "study"
+        and not t.input_refs.get("study_prompt")
+        and t.status in ("paused", "failed")
+    ):
+        result["queue_reason"] = "study_preview_required"
+        actions = ["cancel"]
+    return result | {
         "task_id": t.id,
         "flow_version_id": t.flow_version_id,
         "updated_at": t.updated_at,
