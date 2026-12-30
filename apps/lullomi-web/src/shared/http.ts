@@ -20,6 +20,9 @@ if(method!=='GET'){
  if(body!==undefined && !(body instanceof FormData))headers.set('Content-Type','application/json')
 }
 const response=await fetch(prefix+path,{method,headers,signal,cache:'no-store',credentials:'same-origin',body:body instanceof FormData?body:JSON.stringify(body)})
+return readResponse<T>(path,response,signal)
+}
+async function readResponse<T>(path:string,response:Response,signal?:AbortSignal):Promise<T>{
 if(!response.ok){
  const error=await response.json().catch(()=>({}))
  signal?.throwIfAborted()
@@ -33,6 +36,29 @@ if(!response.ok){
 return response.json()
 }
 export async function list<T>(path:string){const rows:T[]=[];let cursor:number|null=0;do{const page:{items:T[],next_cursor:number|null}=await api(path+(path.includes('?')?'&':'?')+'cursor='+cursor);rows.push(...page.items);cursor=page.next_cursor}while(cursor!=null);return rows}
+export async function uploadWithProgress<T>(
+  path: string,
+  file: File,
+  key: string,
+  progress: (percent: number) => void,
+) {
+  if (!csrf) csrf = (await api<S['Csrf']>('/auth/csrf')).csrf_token
+  const form = new FormData()
+  form.append('file', file)
+  const response = await new Promise<Response>((resolve, reject) => {
+    const request = new XMLHttpRequest()
+    request.open('POST', prefix + path)
+    request.setRequestHeader('X-CSRFToken', csrf)
+    request.setRequestHeader('Idempotency-Key', key)
+    request.upload.onprogress = (e) => {
+      if (e.lengthComputable && e.total) progress(Math.floor((100 * e.loaded) / e.total))
+    }
+    request.onerror = request.onabort = () => reject(new TypeError('上传中断'))
+    request.onload = () => resolve(new Response(request.responseText, { status: request.status }))
+    request.send(form)
+  })
+  return readResponse<T>(path, response)
+}
 export function upload<T>(path:string,file:File){const form=new FormData();form.append('file',file);return api<T>(path,'POST',form)}
 export function download(file:string,name:string){const a=document.createElement('a');a.href=prefix+'/files/'+file;a.download=name;a.click()}
 export function saveText(name:string,text:string){const url=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),3000)}

@@ -618,6 +618,16 @@ def projections(schemas):
     )
 
     expose(
+        "studies.queue_import",
+        "StudyImport",
+        {"study_id": ID, "task_id": ID},
+    )
+    expose(
+        "studies.import_state",
+        "StudyImportState",
+        {"status": TEXT, "reason": nullable(TEXT), "stage": TEXT, "done": INT, "total": INT},
+    )
+    expose(
         "studies.upload",
         "StudyUpload",
         {"study_id": ID, "version_id": ID, "title": TEXT, "manifest": array(ref("ImportBoundary"))},
@@ -668,6 +678,7 @@ def projections(schemas):
             "source_characters": INT,
             "part_count": INT,
             "estimated_calls": INT,
+            "parallelism": INT,
             "requires_call_confirmation": {"type": "boolean"},
             "dims": {"type": "object", "additionalProperties": TEXT},
             "endpoint": TEXT,

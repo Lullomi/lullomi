@@ -290,6 +290,9 @@ def restore(folder):
         active(m.Task, status="queued").update(status="paused", queue_reason="site_restored")
         for model in (m.Task, m.NodeRun, m.ModelCall):
             active(model, status="running").update(status="uncertain")
+        from .studies import discard_incomplete_imports
+
+        discard_incomplete_imports()
         active(m.Outbox, processed_at=None).update(processed_at=now())
         active(m.DataPolicy, external_allowed=True).update(external_allowed=False)
         active(m.ModelConnection).update(authorized_version=None)

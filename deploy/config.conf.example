@@ -7,6 +7,8 @@ host = 127.0.0.1
 port = 8000
 allowed_hosts = 127.0.0.1,localhost
 workers = 1
+# 每个拆书任务的并发上限，取 1 至 5，还受站点配额限制。留空沿用 5。
+study_parallelism = 5
 # HTTPS 设为 1。只有受信反向代理能连接应用时才开启 trust_proxy。
 secure_cookie = 0
 trust_proxy = 0

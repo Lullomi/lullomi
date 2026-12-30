@@ -173,6 +173,7 @@ FIELDS = {
         "port": "LULLOMI_HTTP_PORT",
         "allowed_hosts": "LULLOMI_HOSTS",
         "workers": "WEB_CONCURRENCY",
+        "study_parallelism": "LULLOMI_STUDY_PARALLELISM",
         "secure_cookie": "LULLOMI_SECURE",
         "trust_proxy": "LULLOMI_TRUST_PROXY",
     },
@@ -221,6 +222,8 @@ def config():
                 value.isascii() and value.isdigit() and 1 <= int(value) <= 65535
             ):
                 raise RuntimeError(f"请检查 config.conf 的 {section}.{key}。")
+            if key == "study_parallelism" and value and value not in ("1", "2", "3", "4", "5"):
+                raise RuntimeError("config.conf 的 web.study_parallelism 需为 1 至 5 的整数。")
             cfg[target] = value
     cfg.update(database_url(cfg.pop("DATABASE_URL")))
     if not cfg["PGUSER"]:

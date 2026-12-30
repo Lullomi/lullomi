@@ -12,6 +12,7 @@ IDEMPOTENT = {
     "stop_discussion",
     "remove_discussion",
     "queue_discussion",
+    "queue_import",
     "confirm_book",
     "redo_plan",
     "rolling",
@@ -615,6 +616,8 @@ def core_responses(schemas):
             "summary": text,
             "coverage": array(uid),
             "findings": array(finding),
+            "story_chapters": array(nullable),
+            "dimension_counts": {"type": "object", "additionalProperties": number},
             "completed_parts": number,
             "statistics": {
                 "anyOf": [
@@ -635,6 +638,7 @@ def core_responses(schemas):
                 define("StudyGap", {"chapter_key": uid, "part_no": number, "status": text})
             ),
         },
+        optional=("dimension_counts", "story_chapters"),
     )
     define(
         "StudyQuote",
@@ -648,7 +652,10 @@ def core_responses(schemas):
             "quote": text,
             "title": text,
             "text": text,
+            "text_offset": number,
+            "truncated": boolean,
         },
+        optional=("text_offset", "truncated"),
     )
     define("RestoredLibrary", {"projects": array(uid), "notes": array(uid), "studies": array(uid)})
     return {

@@ -25,6 +25,7 @@ export function follow(
   refresh: () => Promise<boolean>,
   onFrame?: (event: Frame) => void,
   snapshotSeq?: () => number,
+  applyFrame?: (event: Frame) => boolean,
 ) {
   const controller = new AbortController()
   let seq = snapshotSeq?.() ?? 0,
@@ -67,6 +68,17 @@ export function follow(
           heartbeat()
           const parsed = parseFrames(pending + value, Math.max(seq, snapshotSeq?.() ?? 0))
           pending = parsed.rest
+          if (applyFrame) {
+            for (const event of parsed.events) {
+              if (event.id <= (snapshotSeq?.() ?? 0)) continue
+              if (!applyFrame(event)) {
+                again = await refresh()
+                seq = snapshotSeq?.() ?? seq
+                if (!again || seq < event.id) return
+              } else seq = event.id
+            }
+            continue
+          }
           seq = parsed.last
           for (const event of parsed.events) onFrame?.(event)
           if (parsed.events.some((e) => e.type !== 'delta') && !(await refresh())) {

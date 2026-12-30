@@ -13,6 +13,7 @@ import {
   NotebookPen,
 } from '@lucide/vue'
 import { api, download, taskLabels, message, useAction, type S } from '../../shared/http'
+import StudyWindow from './StudyWindow.vue'
 import Cover from '../../shared/Cover.vue'
 import { labels, noteTags, quoteParts, orderedDimensions, storySequence } from './study'
 const props = defineProps<{
@@ -23,31 +24,36 @@ const props = defineProps<{
   report: S['StudyResults']
   busy: boolean
 }>()
-const route = useRoute(), router = useRouter()
+const route = useRoute(),
+  router = useRouter()
 const emit = defineEmits<{ previous: [generation: number] }>()
 const { run, error, busy: saving } = useAction()
 const dimension = ref(''),
   positions = ref(new Map<string, number>())
-watch(() => props.entry.id, () => {
-  dimension.value = ''
-  positions.value = new Map()
-  offsets.value = new Map()
-  related.value = undefined
-  quote.value = undefined
-  reading.value = false
-  readError.value = ''
-  method.value = ''
-  thought.value = ''
-  tags.value = ''
-  title.value = ''
-  saved.value = ''
-  proposed.value = false
-  const name = String(route.query.dimension || '')
-  if (name && groups.value.has(name)) {
-    dimension.value = name
-    positions.value.set(name, Math.max(0, Number(route.query.position || 0)))
-  }
-}, { flush: 'post' })
+watch(
+  () => props.entry.id,
+  () => {
+    dimension.value = ''
+    positions.value = new Map()
+    offsets.value = new Map()
+    related.value = undefined
+    quote.value = undefined
+    reading.value = false
+    readError.value = ''
+    method.value = ''
+    thought.value = ''
+    tags.value = ''
+    title.value = ''
+    saved.value = ''
+    proposed.value = false
+    const name = String(route.query.dimension || '')
+    if (name && groups.value.has(name)) {
+      dimension.value = name
+      positions.value.set(name, Math.max(0, Number(route.query.position || 0)))
+    }
+  },
+  { flush: 'post' },
+)
 const groups = computed(() => {
   const map = new Map<string, S['StudyObservation'][]>(
     orderedDimensions(props.entry.dimensions).map((name) => [name, []]),
@@ -58,14 +64,74 @@ const groups = computed(() => {
   return map
 })
 const sections = computed(() => Array.from(groups.value, ([name, items]) => ({ name, items })))
-const rows = computed(() => groups.value.get(dimension.value) ?? [])
-const index = computed(() => positions.value.get(dimension.value) ?? 0)
-const current = computed(() => rows.value[index.value])
-const sequence = computed(() =>
-  dimension.value === '情节结构' && props.chapters.length > 1
-    ? storySequence(props.chapters, rows.value)
-    : [],
+const pageSize = 50
+const page = shallowRef<{ key: string; rows: S['StudyObservation'][] }>()
+const pageError = ref('')
+const retry = ref(0)
+const paged = computed(() => !!props.report.dimension_counts)
+const total = computed(
+  () =>
+    props.report.dimension_counts?.[dimension.value] ??
+    groups.value.get(dimension.value)?.length ??
+    0,
 )
+const index = computed(() => {
+  const n = positions.value.get(dimension.value) ?? 0
+  return Number.isSafeInteger(n) && n >= 0 && n < total.value ? n : 0
+})
+const start = computed(() => (paged.value ? Math.floor(index.value / pageSize) * pageSize : 0))
+const pageKey = computed(() =>
+  paged.value && dimension.value && total.value > 1
+    ? new URLSearchParams({
+        generation: String(props.report.generation),
+        dimension: dimension.value,
+        cursor: String(start.value),
+        limit: String(pageSize),
+      }).toString()
+    : '',
+)
+watch([pageKey, retry], async ([key], _, cleanup) => {
+  pageError.value = ''
+  if (!key || page.value?.key === key) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    const response = await api<S['StudyResults']>(
+      props.path + '/report?' + key,
+      'GET',
+      undefined,
+      undefined,
+      undefined,
+      controller.signal,
+    )
+    if (controller.signal.aborted) return
+    if (response.id !== props.report.id || !response.findings.length)
+      throw Error('报告已变化，请刷新页面。')
+    page.value = { key, rows: response.findings }
+  } catch (e) {
+    if (!controller.signal.aborted) pageError.value = message(e)
+  }
+})
+const rows = computed(() =>
+  pageKey.value
+    ? page.value?.key === pageKey.value
+      ? page.value.rows
+      : []
+    : (groups.value.get(dimension.value) ?? []),
+)
+const current = computed(() => rows.value[index.value - start.value])
+const sequence = computed(() => {
+  if (dimension.value !== '情节结构' || props.chapters.length < 2) return []
+  const chapters = props.report.story_chapters
+  if (!chapters) return storySequence(props.chapters, rows.value)
+  return storySequence(
+    props.chapters,
+    chapters.map((key, i) => ({
+      evidence_chapters: key ? [key] : [],
+      claim: rows.value[i - start.value]?.claim ?? '第 ' + (i + 1) + ' 条结论',
+    })),
+  )
+})
 const ordinals = computed(() => new Map(props.chapters.map((ch) => [ch.chapter_key, ch.ordinal])))
 const paired = computed(
   () =>
@@ -117,7 +183,15 @@ const title = ref(''),
 const tagList = computed(() => noteTags(tags.value))
 const question = computed(() => String(props.entry.dimensions[dimension.value] ?? ''))
 const evidenceId = computed(() => current.value?.evidence_ids[evidence.value])
-watch(evidenceId, async (id, _, cleanup) => {
+const full = ref(false)
+watch(
+  evidenceId,
+  () => {
+    full.value = false
+  },
+  { flush: 'sync' },
+)
+watch([evidenceId, full], async ([id, whole], _, cleanup) => {
   quote.value = undefined
   readError.value = ''
   reading.value = false
@@ -127,7 +201,7 @@ watch(evidenceId, async (id, _, cleanup) => {
   reading.value = true
   try {
     const result = await api<S['StudyQuote']>(
-      props.path + '/evidence/' + id,
+      props.path + '/evidence/' + id + (whole ? '' : '?context=1200'),
       'GET',
       undefined,
       undefined,
@@ -161,7 +235,7 @@ watch(otherId, async (id, _, cleanup) => {
   cleanup(() => controller.abort())
   try {
     const q = await api<S['StudyQuote']>(
-      props.path + '/evidence/' + id,
+      props.path + '/evidence/' + id + '?context=1200',
       'GET',
       undefined,
       undefined,
@@ -184,8 +258,12 @@ const dirty = computed(
 )
 const restoreDraft = useLockedDraft(
   () => ['excerpt', props.entry.id, props.report.generation, current.value?.id].join(':'),
-  () => dirty.value, { title, method, thought, tags },
+  () => dirty.value,
+  { title, method, thought, tags },
 )
+watch(current, (item) => {
+  if (item) restoreDraft()
+})
 function allowLeave() {
   return !saving.value && (!dirty.value || confirm('切换后将清空未保存的摘编，继续吗？'))
 }
@@ -227,7 +305,11 @@ function select(name: string, position?: number) {
   dimension.value = name
   if (position !== undefined) positions.value.set(name, position)
   void router.replace({
-    query: { ...route.query, dimension: name, position: String(position ?? positions.value.get(name) ?? 0) },
+    query: {
+      ...route.query,
+      dimension: name,
+      position: String(position ?? positions.value.get(name) ?? 0),
+    },
   })
   error.value = ''
   method.value = ''
@@ -318,10 +400,12 @@ function propose() {
   <p v-if="!entry.source_available" class="panel">此副本没有原件，仅可查看报告。</p>
   <details v-if="report.gaps.length" class="panel" open>
     <summary>未覆盖 {{ report.gaps.length }} 个片段</summary>
-    <p v-for="gap in report.gaps" :key="gap.chapter_key + gap.part_no">
-      {{ names.get(gap.chapter_key) }} · 第 {{ gap.part_no }} 片 ·
-      {{ taskLabels[gap.status] || '待核实' }}
-    </p>
+    <StudyWindow :rows="report.gaps" :height="40" v-slot="{ row: gap }"
+      ><p>
+        {{ names.get(gap.chapter_key) }} · 第 {{ gap.part_no }} 片 ·
+        {{ taskLabels[gap.status] || '待核实' }}
+      </p></StudyWindow
+    >
   </details>
   <div class="tabs" ref="tabs" aria-label="分析维度">
     <button :class="{ active: !dimension }" @click="select('')">报告总览</button
@@ -352,7 +436,9 @@ function propose() {
           ><h3>{{ section.items[0].claim }}</h3>
           <p v-if="section.items[0].exercise">{{ section.items[0].exercise }}</p>
           <div class="row between wrap">
-            <small>{{ labels[section.items[0].kind] }} · 共 {{ section.items.length }} 条</small
+            <small
+              >{{ labels[section.items[0].kind] }} · 共
+              {{ report.dimension_counts?.[section.name] ?? section.items.length }} 条</small
             ><button
               v-if="section.items[0].evidence_ids.length && entry.source_available"
               @click="select(section.name, 0)"
@@ -365,12 +451,16 @@ function propose() {
       </article>
     </div>
   </template>
+  <p v-else-if="pageError" class="error" role="alert">
+    {{ pageError }} <button @click="retry++">重新读取</button>
+  </p>
+  <p v-else-if="pageKey && !current" role="status">正在读取结论…</p>
   <template v-else-if="current">
     <div class="grid reading">
       <section class="card stack">
         <header class="row between">
           <span class="badge">{{ labels[current.kind] }}</span><small
-            >{{ index + 1 }} / {{ rows.length }}</small
+            >{{ index + 1 }} / {{ total }}</small
           >
         </header>
         <p v-if="question && question !== dimension">{{ question }}</p>
@@ -381,7 +471,7 @@ function propose() {
         </div>
         <nav v-if="sequence.length" class="sequence scroll" aria-label="情节章序">
           <strong>按章阅读</strong>
-          <template v-for="(item, i) in sequence" :key="i">
+          <StudyWindow :rows="sequence" :height="40" v-slot="{ row: item }">
             <small v-if="item.position === undefined">{{ item.label }}</small>
             <button
               v-else
@@ -391,15 +481,24 @@ function propose() {
             >
               {{ item.label }}
             </button>
-          </template>
+          </StudyWindow>
         </nav>
+        <label v-if="total > pageSize && paged"
+          >跳至第
+          <select
+            aria-label="结论页码"
+            :value="start"
+            @change="select(dimension, Number(($event.target as HTMLSelectElement).value))"
+          >
+            <option v-for="n in Math.ceil(total / pageSize)" :key="n" :value="(n - 1) * pageSize">
+              {{ n }} 页
+            </option>
+          </select>
+        </label>
         <nav class="row between" aria-label="切换结论">
           <button :disabled="index === 0 || saving" @click="select(dimension, index - 1)">
             <ChevronLeft />上一条</button
-          ><button
-            :disabled="index + 1 >= rows.length || saving"
-            @click="select(dimension, index + 1)"
-          >
+          ><button :disabled="index + 1 >= total || saving" @click="select(dimension, index + 1)">
             下一条<ChevronRight />
           </button>
         </nav>
@@ -432,6 +531,9 @@ function propose() {
         <p v-else>
           {{ entry.source_available ? '缺少可核实的原文依据。' : '缺少原件，无法对读。' }}
         </p>
+        <button v-if="quote?.truncated || full" :disabled="reading" @click="full = !full">
+          {{ full ? '回到引文附近' : '查看整章' }}
+        </button>
         <aside v-if="related && passage" class="exercise related stack" aria-label="关联段落">
           <strong>关联段落</strong>
           <button @click="evidence = 1 - evidence" class="row between">
@@ -497,11 +599,9 @@ function propose() {
       <summary>
         分析范围 · {{ entry.scope === 'all' ? '全书' : '选章' }} {{ selected.length }} 章
       </summary>
-      <div class="scroll">
-        <p v-for="ch in selected" :key="ch.key">
-          {{ ch.name }} · {{ ch.done ? '已覆盖' : '有缺口' }}
-        </p>
-      </div>
+      <StudyWindow :rows="selected" :height="40" v-slot="{ row: ch }">
+        <p :title="ch.name">{{ ch.name }} · {{ ch.done ? '已覆盖' : '有缺口' }}</p>
+      </StudyWindow>
     </details>
     <div v-if="report.statistics" class="row wrap">
       <small>已分析 {{ report.statistics.characters }} 字</small
@@ -591,6 +691,9 @@ select {
   padding: 14px 0 0;
   max-height: 246px;
   border-top: 1px solid var(--line);
+}
+.sequence .window {
+  max-height: 180px;
 }
 .sequence button,
 .sequence small {

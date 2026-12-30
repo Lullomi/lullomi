@@ -139,7 +139,8 @@ def test_transport_contracts():
         "domains_studies_events",
         "domains_tasks_events",
     ]
-    assert len(uploads) == 7
+    assert len(uploads) == 8
+    assert "/api/v1/study-imports" in uploads
     assert "/api/v1/skills/preview" in uploads
 
 

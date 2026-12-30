@@ -20,6 +20,7 @@ const server=createServer(async(req,res)=>{
  const prompt=body.messages.at(-1).content as string;calls.push(prompt)
  const input=prompt.startsWith('{')?JSON.parse(prompt):{}
  if (input.task === 'study') {
+  if (input.text === '等潮。白帆靠岸。' && waitForReading) await waitForReading
   const [system, user] = body.messages
   receivedXimo = system.role === 'system' && user?.role === 'user' && !body.tools &&
    system.content.startsWith('# 角色定义') && system.content.includes('你叫「析墨」') &&
@@ -1854,4 +1855,59 @@ test('策划删除确认时他页已续聊，拒绝删除并能打开最新一�
   await button(p, '搁浅的船').click()
   await expect(p.getByText('已讨论 2 轮')).toBeVisible()
   expect(calls).toHaveLength(3)
+})
+
+test('拆书双路中首章仍在等待时，另一路连续完成后面三章', async ({ page }) => {
+  let release!: () => void
+  waitForReading = new Promise<void>((resolve) => { release = resolve })
+  try {
+    await page.goto('/study')
+    await page.locator('input[type=file]').setInputFiles({
+      ...source,
+      buffer: Buffer.from('第一章 潮\n等潮。白帆靠岸。\n第二章 岸\n白帆靠岸。\n第三章 海\n白帆靠岸。\n第四章 晨\n白帆靠岸。'),
+    })
+    await page.getByLabel('并发分析').selectOption('2')
+    await button(page, '预览拆书范围').click()
+    await button(page, '确认并开始拆书').click()
+    await expect(page.getByText('已完成 3 / 4 个片段')).toBeVisible({ timeout: 12000 })
+    await expect(page.locator('.window .rule').first()).toContainText('运行中')
+    await button(page, '先读已完成片段').click()
+    await expect(page.getByLabel('阶段结果').locator('h3')).toHaveText([
+      /第二章 岸/, /第三章 海/, /第四章 晨/,
+    ])
+  } finally {
+    release()
+    waitForReading = undefined
+  }
+  await expect(page.getByRole('heading', { name: '拆书报告' })).toBeVisible({ timeout: 12000 })
+  expect(calls.slice(1).map((c) => JSON.parse(c).chapter).sort()).toEqual([1, 2, 3, 4])
+})
+
+test('拆书大文件由独立 Worker 解析，仅并发发送确认的两章', async ({ page }) => {
+  await page.goto('/study')
+  const body = '白帆靠岸。'.repeat(540)
+  const text = Array.from({ length: 540 }, (_, i) => '第' + (i + 1) + '章 海岸\n' + body).join('\n')
+  const uploaded = page.waitForResponse((r) => r.url().includes('/study-imports?'))
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({ name: '合成.txt', mimeType: 'text/plain', buffer: Buffer.from(text) })
+  expect((await uploaded).status()).toBe(202)
+  await expect(page.getByText('核对分章 · 共 540 章')).toBeVisible({ timeout: 15000 })
+  expect(calls).toHaveLength(1)
+  await page.getByLabel('手动选章').check()
+  await page.getByLabel(/第1章 海岸/).check()
+  await page.getByLabel(/第2章 海岸/).check()
+  await page.getByLabel('并发分析').selectOption('2')
+  await button(page, '预览拆书范围').click()
+  await expect(page.getByRole('dialog')).toContainText('本次最多同时分析 2 片')
+  expect(calls).toHaveLength(1)
+  await button(page, '确认并开始拆书').click()
+  await expect(page.getByRole('heading', { name: '拆书报告' })).toBeVisible({ timeout: 15000 })
+  expect(calls).toHaveLength(3)
+  expect(
+    calls
+      .slice(1)
+      .map((c) => JSON.parse(c).chapter)
+      .sort(),
+  ).toEqual([1, 2])
 })

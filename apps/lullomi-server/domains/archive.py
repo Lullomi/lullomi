@@ -322,7 +322,7 @@ def pack(uid, project_id=None, include=False, include_books=True, include_librar
                     file_id=str(note.file_id) if note.file_id else None,
                 )
             )
-        for st in active(m.Study, owner_id=uid):
+        for st in active(m.Study, owner_id=uid).exclude(status__in=["importing", "import_failed"]):
             studies.append(
                 Container(
                     title=st.title, records=collect(STUDY, {"owner_id": uid, "study_id": st.id})

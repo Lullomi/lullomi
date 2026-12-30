@@ -40,7 +40,10 @@ def event(t, kind, body=None):
         kind=kind,
         payload_ref=encode(body or {}),
     )
-    if kind in ("failed", "completed", "uncertain", "awaiting_confirmation", "stale"):
+    # 本地导入没有 StudyRun，不能生成指向分析报告的通知。
+    if kind in ("failed", "completed", "uncertain", "awaiting_confirmation", "stale") and not (
+        t.kind == "study" and t.input_refs.get("local_import")
+    ):
         add(m.Notification, owner_id=t.owner_id, task_id=t.id, event_seq=seq)
 
 
@@ -242,8 +245,12 @@ def _authorization(uid, pid, refs, targets):
 def validate(t):
     uid = t.owner_id
     one(m.Account, id=uid, account_kind="author")
-    permission(uid, t.project_id)
     refs = t.input_refs
+    if t.kind == "study" and refs.get("local_import"):
+        one(m.Study, owner_id=uid, pk=t.study_id, status="importing")
+        one(m.FileObject, owner_id=uid, pk=refs["file_id"], status="ready")
+        return None
+    permission(uid, t.project_id)
     if t.kind == "study" and t.status not in ("completed", "cancelled"):
         require(
             refs.get("study_prompt"),
@@ -393,7 +400,12 @@ def mark(t, status, reason=None):
             skip_locked=True
         ):
             change(job, processed_at=now())
-    if t.kind == "study" and status in ("paused", "failed", "uncertain", "cancelled"):
+    if t.kind == "study" and t.input_refs.get("local_import"):
+        if status in ("failed", "uncertain", "cancelled", "stale"):
+            from domains.studies import import_failed
+
+            import_failed(t)
+    elif t.kind == "study" and status in ("paused", "failed", "uncertain", "cancelled"):
         from domains.studies import snapshot
 
         # 汇总失败不能让暂停、取消或异常收敛也失败。保留分片供重试。
@@ -477,7 +489,8 @@ def claim(*, can_start=True):
         change(job, processed_at=now(), attempt=job.attempt + 1)
         try:
             validate(t)
-            profile(t.owner_id, t.input_refs["model_profile_id"])
+            if not (t.kind == "study" and t.input_refs.get("local_import")):
+                profile(t.owner_id, t.input_refs["model_profile_id"])
         except Problem as exc:
             mark(t, "stale", exc.code)
             return None
@@ -499,6 +512,18 @@ def claim(*, can_start=True):
 
 def owns_lease(t, n, *, draining_study=False):
     # 在持有主任务行锁的事务中检查，异常收尾与正常写回共用执行权规则。
+    if (
+        n.node_path.startswith("study/")
+        and not active(
+            m.NodeRun,
+            task_id=t.id,
+            generation=n.generation,
+            node_path="study",
+            status="running",
+            lease_until__gt=now(),
+        ).exists()
+    ):
+        return False
     return (
         t.generation == n.generation
         and (
@@ -530,14 +555,22 @@ def current(n):
 def renew(n, task):
     """调用者须在同一事务中锁定任务，复核代次和租约。"""
     change(n, lease_until=now() + timedelta(minutes=3))
-    if n.node_path.startswith("flow/"):
-        active(
+    if n.node_path.startswith(("flow/", "study/")):
+        roots = active(
             m.NodeRun,
             task_id=n.task_id,
             generation=n.generation,
             node_path=task.kind,
             status="running",
-        ).update(lease_until=n.lease_until)
+        )
+        if n.node_path.startswith("study/"):
+            require(
+                roots.filter(lease_until__gt=now()).update(lease_until=n.lease_until) == 1,
+                409,
+                "stale_lease",
+            )
+        else:
+            roots.update(lease_until=n.lease_until)
 
 
 def invoke(n, prompt, profile_id=None, guard=None):
@@ -564,6 +597,8 @@ def invoke_once(n, prompt, profile_id=None, guard=None):
         if guard:
             guard()
         validate(t)
+        stop = getattr(n, "study_stop", None)
+        require(stop is None or not stop.is_set(), 409, "study_stopped")
         provider.check_window(conn.protocol, p, prompt, t.input_refs.get("context_chars"))
         provider.address(conn.endpoint, conn.protocol)
         call = add(
@@ -595,6 +630,7 @@ def invoke_once(n, prompt, profile_id=None, guard=None):
         stream = StudyStream(n)
     usage = {}
     try:
+        require(stop is None or not stop.is_set(), 409, "study_stopped")
         if conn.protocol == "opencode_go":
             output, usage = provider.complete(
                 conn, p, prompt, stream or delta, session_id=str(t.id)
@@ -610,6 +646,16 @@ def invoke_once(n, prompt, profile_id=None, guard=None):
             "empty_response",
         )
     except Exception as exc:
+        if stop is not None:
+            stop.set()
+        if t.kind == "study" and (
+            getattr(exc, "request_not_sent", False)
+            or (isinstance(exc, Problem) and exc.code == "study_stopped")
+        ):
+            # 保留登记记录供审计，确定未发送的调用不参与用量汇总或未决判断。
+            with actor(SYSTEM):
+                change(call, status="failed", is_enabled=False)
+            raise
         # 流未结束时失去租约，无法推断服务端已停止生成。已返回的用量仍归本次调用。
         failed = isinstance(exc, Problem) and exc.code != "stale_lease"
         status = "failed" if failed else "uncertain"
@@ -664,7 +710,10 @@ def execute(n):
 
         return discuss(n, t)
     if t.kind == "study":
-        from domains.studies import execute_study
+        from domains.studies import execute_import, execute_study
+
+        if t.input_refs.get("local_import"):
+            return execute_import(n, t)
 
         return execute_study(n, t)
     with actor(SYSTEM):

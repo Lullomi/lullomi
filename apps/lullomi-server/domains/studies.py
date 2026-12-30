@@ -1,9 +1,15 @@
 import json
 import re
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from datetime import timedelta
+from itertools import batched
+from threading import Event
 from typing import Literal
 from uuid import UUID, uuid4, uuid5
 
+from django.conf import settings
 from django.core import signing
+from django.db import connections
 from django.db.models import Count, OuterRef, Subquery
 from ninja import File, Status, UploadedFile
 from pydantic import Field
@@ -31,7 +37,16 @@ from . import models as m
 from .connections import permission, profile
 from .documents import extract
 from .edit import unpack
-from .files import parse, policy, read, split, store
+from .files import (
+    attach_file,
+    parse_lines,
+    policy,
+    read,
+    source_lines,
+    split_lines,
+    stage_file,
+    store,
+)
 from .maintenance import retire_file
 from .tasks import Action, control_task, stream, summary
 
@@ -42,6 +57,7 @@ R = S + "/runs/{run_id}"
 
 class RunPreview(Input):
     scope: str = "all"
+    parallelism: Literal[1, 2, 3, 5] = 1
     chapter_ids: list[UUID] = Field(default_factory=list)
     dimensions: list[str] = DIMS
     model_profile_id: UUID
@@ -81,6 +97,7 @@ def study(uid, pk):
 
 
 def latest(st):
+    require(st.status not in ("importing", "import_failed"), 409, "study_not_ready", "请先完成分章")
     return ensure(
         active(m.StudyVersion, owner_id=st.owner_id, study_id=st.id).order_by("-version").first()
     )
@@ -91,34 +108,50 @@ def run(uid, pk, rid):
     return one(m.StudyRun, owner_id=uid, study_id=pk, id=rid)
 
 
-def version(st, f, text, rows, number):
-    base = {"owner_id": st.owner_id, "study_id": st.id}
+BATCH_SIZE = 400
+
+
+def chapter_data(lines, rows):
+    return [(title, body, digest(body)) for title, body in split_lines(lines, rows)]
+
+
+def insert_chapters(ver, chapters, start=1):
+    for batch in batched(enumerate(chapters, start), BATCH_SIZE):
+        m.StudyChapter.objects.bulk_create(
+            [
+                m.StudyChapter(
+                    owner_id=ver.owner_id,
+                    study_id=ver.study_id,
+                    version_id=ver.id,
+                    chapter_key=uuid4(),
+                    ordinal=i,
+                    title=title,
+                    text_ref=body,
+                    checksum=checksum,
+                )
+                for i, (title, body, checksum) in batch
+            ]
+        )
+
+
+def version(st, f, chapters, rows, number):
     ver = add(
         m.StudyVersion,
-        **base,
+        owner_id=st.owner_id,
+        study_id=st.id,
         version=number,
         file_id=f.id,
         manifest_hash=digest(rows),
         source_status="available",
     )
-    for i, (title, body) in enumerate(split(text, rows), 1):
-        add(
-            m.StudyChapter,
-            **base,
-            version_id=ver.id,
-            chapter_key=uuid4(),
-            ordinal=i,
-            title=title,
-            text_ref=body,
-            checksum=digest(body),
-        )
+    insert_chapters(ver, chapters)
     return ver
 
 
 Encoding = Literal["utf-8", "gb18030", "big5", "utf-16"]
 
 
-def source_text(raw, name, encoding):
+def source_text(raw, name, encoding, progress=None):
     if encoding != "utf-8":
         require(name.lower().endswith((".txt", ".md", ".markdown")))
         require(0 < len(raw) <= policy().upload_bytes, 413, "upload_limit")
@@ -126,24 +159,166 @@ def source_text(raw, name, encoding):
             raw = raw.decode(encoding).encode("utf-8")
         except UnicodeError:
             raise Problem(422, "invalid_encoding", "请检查所选文本编码") from None
-    return extract(raw, name).replace("\f", "\n")
+    return extract(raw, name, progress=progress).replace("\f", "\n")
 
 
 @api.post("/studies")
 def upload(request, file: File[UploadedFile], encoding: Encoding = "utf-8"):
     raw = file.read(policy().upload_bytes + 1)
     text = source_text(raw, file.name, encoding)
-    rows = parse(text)
+    lines = source_lines(text)
+    rows = parse_lines(lines)
+    chapters = chapter_data(lines, rows)
     uid = request.user.id
-    with actor(uid):
+    with stage_file(uid, raw) as staged, actor(uid):
         st = add(m.Study, owner_id=uid, title=file.name.rsplit(".", 1)[0], status="ready")
-        media = (
-            "text/plain; charset=" + encoding
-            if file.name.lower().endswith((".txt", ".md", ".markdown"))
-            else "application/octet-stream"
+        v = version(
+            st, attach_file(uid, staged, media_type(file.name, encoding)), chapters, rows, 1
         )
-        v = version(st, store(uid, raw, media), text, rows, 1)
         return {"study_id": st.id, "version_id": v.id, "manifest": rows, "title": st.title}
+
+
+def media_type(name, encoding):
+    if name.lower().endswith((".txt", ".md", ".markdown")):
+        return "text/plain; charset=" + encoding
+    return "application/octet-stream"
+
+
+@api.post("/study-imports", response={202: dict})
+def queue_import(request, file: File[UploadedFile], encoding: Encoding = "utf-8"):
+    uid = request.user.id
+    limit = policy().upload_bytes
+    raw = file.read(limit + 1)
+    require(0 < len(raw) <= limit, 413, "upload_limit")
+    suffix = file.name.lower().rsplit(".", 1)[-1]
+    require("." in file.name and suffix in ("txt", "md", "markdown", "docx", "pdf"))
+    if suffix in ("pdf", "docx"):
+        require(
+            encoding == "utf-8" and raw.startswith(b"%PDF-" if suffix == "pdf" else b"PK\x03\x04")
+        )
+    with stage_file(uid, raw) as staged, actor(uid):
+
+        def submit():
+            engine.lock_author(uid)
+            engine.check_queue_capacity(uid)
+            f = attach_file(uid, staged, media_type(file.name, encoding))
+            st = add(m.Study, owner_id=uid, title=file.name.rsplit(".", 1)[0], status="importing")
+            refs = {
+                "local_import": True,
+                "file_id": str(f.id),
+                "suffix": suffix,
+                "encoding": encoding,
+            }
+            task = add(
+                m.Task,
+                owner_id=uid,
+                scope="study",
+                study_id=st.id,
+                kind="study",
+                idempotency_key=digest([request.path, request.headers["Idempotency-Key"]]),
+                request_hash=digest(refs),
+                input_refs=refs,
+                status="queued",
+                queue_reason="waiting_for_worker",
+                available_at=engine.now(),
+            )
+            engine.enqueue(task)
+            return {"study_id": st.id, "task_id": task.id}
+
+        return Status(202, replay(request, [file.name, staged[1], encoding], submit))
+
+
+@api.get(S + "/import")
+def import_state(request, study_id: UUID):
+    st = study(request.user.id, study_id)
+    task = one(
+        m.Task, owner_id=st.owner_id, study_id=st.id, kind="study", input_refs__local_import=True
+    )
+    last = (
+        active(m.TaskEvent, owner_id=st.owner_id, task_id=task.id, kind="study_import_progress")
+        .order_by("-seq")
+        .first()
+    )
+    progress = json.loads(last.payload_ref) if last else {"stage": "queued", "done": 0, "total": 0}
+    return {"status": task.status, "reason": task.queue_reason, **progress}
+
+
+def import_failed(task):
+    # 正文尚未发布，仅清理该次暂存。不影响曾经成功导入的参考书。
+    base = {"owner_id": task.owner_id, "study_id": task.study_id}
+    if active(m.Study, owner_id=task.owner_id, id=task.study_id, status="importing").update(
+        status="import_failed"
+    ):
+        active(m.StudyChapter, **base).update(text_ref=None, is_deleted=True)
+        active(m.StudyVersion, **base).update(is_deleted=True)
+        f = active(m.FileObject, owner_id=task.owner_id, id=task.input_refs["file_id"]).first()
+        if f:
+            retire_file(f)
+
+
+def discard_incomplete_imports(owner_id=None):
+    # 账号停用和整站恢复会直接停任务，此时不能留下不可再领取的半本书。
+    imports = active(
+        m.Task,
+        kind="study",
+        input_refs__local_import=True,
+        status__in=["cancelled", "paused", "uncertain"],
+    )
+    if owner_id is not None:
+        imports = imports.filter(owner_id=owner_id)
+    for task in imports.filter(study_id__in=active(m.Study, status="importing").values("id")):
+        import_failed(task)
+
+
+def execute_import(node, task):
+    def progress(stage, done, total):
+        with actor(SYSTEM):
+            t, _ = engine.current(node)
+            engine.renew(node, t)
+            engine.event(t, "study_import_progress", {"stage": stage, "done": done, "total": total})
+
+    refs = task.input_refs
+    f = one(m.FileObject, owner_id=task.owner_id, id=refs["file_id"])
+    progress("extract", 0, 0)
+    text = source_text(read(f), "source." + refs["suffix"], refs["encoding"], progress)
+    lines = source_lines(text)
+    rows = parse_lines(lines)
+    chapters = chapter_data(lines, rows)
+    del text, lines
+    manifest_hash = digest(rows)
+    done = 0
+    for batch in batched(chapters, BATCH_SIZE):
+        with actor(SYSTEM):
+            t, _ = engine.current(node)
+            engine.renew(node, t)
+            if not done:
+                ver = add(
+                    m.StudyVersion,
+                    owner_id=t.owner_id,
+                    study_id=t.study_id,
+                    version=1,
+                    file_id=f.id,
+                    manifest_hash=manifest_hash,
+                    source_status="available",
+                )
+            insert_chapters(ver, batch, done + 1)
+            done += len(batch)
+            engine.event(
+                t,
+                "study_import_progress",
+                {"stage": "chapters", "done": done, "total": len(chapters)},
+            )
+            if done == len(chapters):
+                require(
+                    active(m.Study, owner_id=t.owner_id, id=t.study_id, status="importing").update(
+                        status="ready"
+                    )
+                    == 1,
+                    409,
+                    "stale_import",
+                )
+                engine.mark(t, "completed")
+                change(node, status="completed", output_ref=str(ver.id))
 
 
 @api.get("/studies")
@@ -165,9 +340,9 @@ def detail(request, study_id: UUID):
         "source_available": v.source_status == "available" and v.file_id is not None,
         "chapters": [
             fields(c, "chapter_key ordinal title checksum")
-            for c in active(m.StudyChapter, owner_id=request.user.id, version_id=v.id).order_by(
-                "ordinal"
-            )
+            for c in active(m.StudyChapter, owner_id=request.user.id, version_id=v.id)
+            .only("id", "lock_version", "chapter_key", "ordinal", "title", "checksum")
+            .order_by("ordinal")
         ],
     }
 
@@ -189,32 +364,65 @@ def original_source(uid, v):
 
 
 @api.get(S + "/manifest")
-def original_manifest(request, study_id: UUID):
+def original_manifest(
+    request,
+    study_id: UUID,
+    start: int = 0,
+    limit: int | None = None,
+    version_id: UUID | None = None,
+):
     uid = request.user.id
     v = latest(study(uid, study_id))
+    require(version_id is None or v.id == version_id, 412, "manifest_changed")
+    require(start >= 0 and (limit is None or 0 <= limit <= 1000))
     _, text = original_source(uid, v)
+    if version_id and limit is not None:
+        # 仅保留所求区间，避免在相邻页重复分配全书的行对象。
+        normalized = text.replace("\r\n", "\n").replace("\r", "\n")
+        lines = []
+        pos = 0
+        for i in range(start + limit):
+            end = normalized.find("\n", pos)
+            if i >= start:
+                lines.append(normalized[pos:] if end == -1 else normalized[pos:end])
+            if end == -1:
+                break
+            pos = end + 1
+        return {"version_id": v.id, "chapters": [], "lines": lines}
+    lines = source_lines(text)
     return {
         "version_id": v.id,
-        "chapters": parse(text),
-        "lines": text.replace("\r\n", "\n").replace("\r", "\n").split("\n"),
+        "chapters": [] if version_id else parse_lines(lines),
+        "lines": lines[start:] if limit is None else lines[start : start + limit],
     }
 
 
 @api.put(S + "/manifest")
 def revise(request, study_id: UUID, data: Manifest):
     uid = request.user.id
+    v = latest(study(uid, study_id))
+    require(request.headers.get("If-Match") == f'"{v.id}"', 412, "manifest_changed")
+    f, text = original_source(uid, v)
+    chapters = chapter_data(source_lines(text), data.chapters)
     with actor(uid):
         st = ensure(active(m.Study, owner_id=uid, pk=study_id).select_for_update().first())
-        v = latest(st)
-        require(request.headers.get("If-Match") == f'"{v.id}"', 412, "manifest_changed")
-        f, text = original_source(uid, v)
-        return {"version_id": version(st, f, text, data.chapters, v.version + 1).id}
+        current = latest(st)
+        require(
+            current.id == v.id and current.file_id == f.id and current.source_status == "available",
+            412,
+            "manifest_changed",
+        )
+        return {"version_id": version(st, f, chapters, data.chapters, v.version + 1).id}
 
 
 @api.delete(S)
 def delete(request, study_id: UUID):
     uid = request.user.id
     with actor(uid):
+        imports = active(
+            m.Task, owner_id=uid, study_id=study_id, kind="study", input_refs__local_import=True
+        )
+        pending = imports.select_for_update().first()
         change(study(uid, study_id), is_deleted=True)
         active(
             m.Asset, owner_id=uid, kind="study_note", source_label__startswith=f"study:{study_id}/"
@@ -240,6 +448,8 @@ def delete(request, study_id: UUID):
             m.ExportJob, owner_id=uid, scope="study", manifest_id__in=manifests.values("id")
         )
         ids = list(active(m.StudyVersion, **base).values_list("file_id", flat=True))
+        if pending:
+            ids.append(pending.input_refs["file_id"])
         ids.extend(jobs.values_list("file_id", flat=True))
         jobs.update(is_deleted=True)
         manifests.update(is_deleted=True)
@@ -281,15 +491,21 @@ def runs(request, study_id: UUID, cursor: int = 0, limit: int = 50):
     )
     reports = active(
         m.StudyReport,
-        owner_id=st.owner_id,
-        study_id=st.id,
+        **base,
         run_id__in=[x["id"] for x in result["items"]],
     ).order_by("run_id", "-generation")
     generations = {}
-    latest_by_run = {}
-    for report_row in reports:
-        latest_by_run.setdefault(report_row.run_id, report_row)
-        generations.setdefault(report_row.run_id, []).append(report_row.generation)
+    latest_ids = {}
+    for rid, pk, generation in reports.values_list("run_id", "id", "generation"):
+        latest_ids.setdefault(rid, pk)
+        generations.setdefault(rid, []).append(generation)
+    # 历史列表仅使用各次运行最新报告的覆盖数据，早期版本只需代次。
+    latest_by_run = {
+        row.run_id: row
+        for row in reports.filter(id__in=latest_ids.values()).only(
+            "run_id", "generation", "coverage"
+        )
+    }
     for row in result["items"]:
         row["status"] = states[row["task_id"]]
         report_row = latest_by_run.get(row["id"])
@@ -331,7 +547,7 @@ def fragments(text, segmentation):
         start = end
 
 
-def prepare(uid, pk, data):
+def prepare(uid, pk, data, plan=None):
     st = study(uid, pk)
     v = latest(st)
     permission(uid)
@@ -350,32 +566,68 @@ def prepare(uid, pk, data):
     templates = {}
     if data.template_version_id:
         template = one(m.StudyTemplate, owner_id=uid, id=data.template_version_id)
-        for item in active(
-            m.StudyTemplateItem, owner_id=uid, template_version_id=template.id
-        ).order_by("position"):
-            dim = one(m.StudyDimension, owner_id=uid, id=item.dimension_version_id)
+        dimension_ids = list(
+            active(m.StudyTemplateItem, owner_id=uid, template_version_id=template.id)
+            .order_by("position")
+            .values_list("dimension_version_id", flat=True)
+        )
+        by_id = active(m.StudyDimension, owner_id=uid, id__in=dimension_ids).in_bulk()
+        for key in dimension_ids:
+            dim = ensure(by_id.get(key))
             require(dim.name not in templates, 422, "duplicate_dimension")
             dims[dim.name] = dim.question
             templates[dim.name] = {"output_schema": dim.output_schema, "example": dim.example}
     require(dims)
     segmentation = study_agent.segmentation(c.protocol, p, dims, templates)
-    # 不将正文放入预览或任务。确认时复核同一份切分结果，复用章内片数建队列。
+    # 签名计划只含计数、偏移和选章校验摘要。确认时重新读取目录并重算授权。
     keys, counts = [], []
-    characters = calls = 0
-    fragmented = False
-    for key, text in chapters.values_list("chapter_key", "text_ref").iterator(chunk_size=10):
-        require(text is not None, 409, "source_missing")
-        keys.append(str(key))
-        characters += len(text)
-        nonempty = count = 0
-        for _, piece in fragments(text, segmentation):
-            count += 1
-            nonempty += bool(piece.strip())
-        counts.append(count)
-        calls += nonempty
-        # 单章相对常规 6000 字分片放大四倍且至少十次，或整次达到百次，需额外确认。
-        normal = max(1, (len(text) + 5999) // 6000)
-        fragmented |= nonempty >= max(10, 4 * normal)
+    offsets = {}
+    if plan is not None:
+        version_id, checksum, segmentation_id, counts, characters, calls, fragmented, offsets = plan
+        require(str(v.id) == version_id and segmentation == segmentation_id, 409, "invalid_preview")
+        pairs = list(chapters.filter(text_ref__isnull=False).values_list("chapter_key", "checksum"))
+        require(len(pairs) == len(counts) and digest(pairs) == checksum, 409, "invalid_preview")
+        keys = [str(k) for k, _ in pairs]
+    else:
+        pairs = []
+        characters = calls = 0
+        fragmented = False
+        # 极小窗口下限制计划大小，超长章节按冻结的策略重新生成边界。
+        remaining = 8192
+        for key, checksum, text in chapters.values_list(
+            "chapter_key", "checksum", "text_ref"
+        ).iterator(chunk_size=128):
+            require(text is not None, 409, "source_missing")
+            keys.append(str(key))
+            pairs.append((key, checksum))
+            characters += len(text)
+            nonempty = count = 0
+            starts = []
+            if segmentation == "paragraph-v1" and len(text) <= 6000:
+                count, nonempty = 1, int(bool(text) and not text.isspace())
+            else:
+                for offset, piece in fragments(text, segmentation):
+                    if offset and len(starts) < remaining:
+                        starts.append(offset)
+                    count += 1
+                    nonempty += bool(piece.strip())
+            if starts and len(starts) == count - 1:
+                offsets[str(key)] = starts
+                remaining -= len(starts)
+            counts.append(count)
+            calls += nonempty
+            normal = max(1, (len(text) + 5999) // 6000)
+            fragmented |= nonempty >= max(10, 4 * normal)
+        plan = [
+            str(v.id),
+            digest(pairs),
+            segmentation,
+            counts,
+            characters,
+            calls,
+            fragmented,
+            offsets,
+        ]
     require(keys and (not data.chapter_ids or len(keys) == len(data.chapter_ids)))
     return {
         "version_id": str(v.id),
@@ -384,6 +636,7 @@ def prepare(uid, pk, data):
         "keys": keys,
         "source_characters": characters,
         "parts_per_chapter": counts,
+        "plan_data": plan,
         "part_count": sum(counts),
         "estimated_calls": calls,
         "requires_call_confirmation": fragmented or calls >= 100,
@@ -393,19 +646,30 @@ def prepare(uid, pk, data):
         "study_prompt": digest(study_agent.instructions(dims)),
         "segmentation": segmentation,
         "dims": dims,
+        **({"parallelism": data.parallelism} if data.parallelism != 1 else {}),
     }
+
+
+def study_lanes(requested):
+    if requested == 1:
+        return 1
+    return min(requested, policy().worker_limit, settings.STUDY_PARALLELISM)
 
 
 @api.post(S + "/preview")
 def preview(request, study_id: UUID, data: RunPreview):
     scope = prepare(request.user.id, study_id, data)
+    plan = scope.pop("plan_data")
     access = engine.authorization(request.user.id, None, scope)
+    lanes = study_lanes(data.parallelism)
+    if data.parallelism != 1:
+        scope["parallelism"] = lanes
     token = signing.dumps(
-        [data.model_dump(mode="json"), digest([scope, access])], salt="study", compress=True
+        [data.model_dump(mode="json"), digest([scope, access]), plan], salt="study", compress=True
     )
     scope.pop("study_prompt")
     scope.pop("parts_per_chapter")
-    return scope | {"preview_id": token}
+    return scope | {"preview_id": token, "parallelism": lanes}
 
 
 @api.post(S + "/runs", response={202: dict})
@@ -414,9 +678,12 @@ def start(request, study_id: UUID, data: RunStart):
     study(uid, study_id)
 
     def submit():
-        body, expected = unpack(data.preview_id, "study")
+        body, expected, *plans = unpack(data.preview_id, "study")
         cfg = RunPreview.model_validate(body)
-        params = prepare(uid, study_id, cfg)
+        params = prepare(uid, study_id, cfg, plans[0] if plans else None)
+        plan = params.pop("plan_data")
+        if cfg.parallelism != 1:
+            params["parallelism"] = study_lanes(cfg.parallelism)
         access = engine.authorization(uid, None, params)
         require(expected == digest([params, access]), 409, "invalid_preview")
         require(
@@ -427,6 +694,13 @@ def start(request, study_id: UUID, data: RunStart):
             "本次预计调用较多，请核对调用次数后再确认。",
         )
         counts = params.pop("parts_per_chapter")
+        if plan[-1]:
+            params["study_offsets"] = plan[-1]
+        engine.lock_author(uid)
+        st = ensure(
+            active(m.Study, owner_id=uid, id=study_id).select_for_update(no_key=True).first()
+        )
+        require(str(latest(st).id) == params["version_id"], 409, "invalid_preview")
         t = engine.submit(
             uid,
             params,
@@ -445,11 +719,18 @@ def start(request, study_id: UUID, data: RunStart):
             template_version_id=cfg.template_version_id,
             config_hash=expected,
         )
-        for key, count in zip(params["keys"], counts, strict=True):
-            row = base | {"run_id": r.id, "chapter_key": key}
-            add(m.StudySelection, **row)
-            for i in range(count):
-                add(m.StudyItem, **row, part_no=i + 1, status="queued")
+        base["run_id"] = r.id
+        m.StudySelection.objects.bulk_create(
+            [m.StudySelection(**base, chapter_key=key) for key in params["keys"]],
+            batch_size=BATCH_SIZE,
+        )
+        items = (
+            m.StudyItem(**base, chapter_key=key, part_no=i + 1, status="queued")
+            for key, count in zip(params["keys"], counts, strict=True)
+            for i in range(count)
+        )
+        for batch in batched(items, BATCH_SIZE):
+            m.StudyItem.objects.bulk_create(batch)
         return summary(t) | {"run_id": r.id}
 
     with actor(uid):
@@ -505,6 +786,15 @@ def state(request, study_id: UUID, run_id: UUID):
                 for row in items
             ):
                 received = data["characters"]
+                # 并行时把进度绑定到实际产生事件的分片。
+                items.sort(
+                    key=lambda row: (
+                        not (
+                            str(row["chapter_key"]) == data.get("chapter_key")
+                            and row["part_no"] == data.get("part_no")
+                        )
+                    )
+                )
     return result | {
         "awaiting_response": awaiting,
         "received_characters": received,
@@ -517,8 +807,15 @@ def state(request, study_id: UUID, run_id: UUID):
 def events(request, study_id: UUID, run_id: UUID):
     return stream(
         request,
-        lambda: one(
-            m.Task, owner_id=request.user.id, id=run(request.user.id, study_id, run_id).task_id
+        lambda: ensure(
+            active(
+                m.Task,
+                owner_id=request.user.id,
+                study_id=study_id,
+                id=run(request.user.id, study_id, run_id).task_id,
+            )
+            .only("id", "status")
+            .first()
         ),
         include_delta=False,
     )
@@ -532,7 +829,16 @@ def control(request, study_id: UUID, run_id: UUID, data: Action):
 
 
 @api.get(R + "/report")
-def report(request, study_id: UUID, run_id: UUID, generation: int | None = None):
+def report(
+    request,
+    study_id: UUID,
+    run_id: UUID,
+    generation: int | None = None,
+    overview: bool = False,
+    dimension: str | None = None,
+    cursor: int = 0,
+    limit: int = 50,
+):
     r = run(request.user.id, study_id, run_id)
     reports = active(m.StudyReport, owner_id=r.owner_id, study_id=study_id, run_id=r.id)
     if generation is not None:
@@ -560,18 +866,75 @@ def report(request, study_id: UUID, run_id: UUID, generation: int | None = None)
         "version_id": r.version_id,
     }
     findings = active(m.StudyFinding, **base, report_id=rep.id)
+    extra = {}
+    if overview or dimension is not None:
+        from django.db.models import IntegerField, Value
+        from django.db.models.functions import Coalesce
+
+        require(
+            0 <= cursor
+            and 1 <= limit <= 100
+            and (dimension is None or (not overview and dimension in r.dimensions))
+        )
+        counts = dict(
+            findings.values("dimension").annotate(n=Count("pk")).values_list("dimension", "n")
+        )
+        extra["dimension_counts"] = counts
+
+        def selected(name):
+            rows = findings.filter(dimension=name)
+            if name == "伏笔与回收":
+                totals = (
+                    active(m.StudyEvidence, **base, finding_id=OuterRef("pk"))
+                    .values("finding_id")
+                    .annotate(n=Count("pk"))
+                    .values("n")
+                )
+                return rows.annotate(
+                    links=Coalesce(Subquery(totals, output_field=IntegerField()), Value(0))
+                ).order_by("-links", "created_at", "id")
+            return rows.order_by("created_at", "id")
+
+        if overview:
+            # 每个维度只取第一条，普通维度由同一次查询分组。
+            ordinary = (
+                findings.exclude(dimension="伏笔与回收")
+                .order_by("dimension", "created_at", "id")
+                .distinct("dimension")
+            )
+            result = list(ordinary)
+            if counts.get("情节结构"):
+                # 只传章号索引，跨页跳转无需下载所有情节结论和引文。
+                chapter = (
+                    active(m.StudyEvidence, **base, finding_id=OuterRef("pk"))
+                    .order_by("range_start", "id")
+                    .values("chapter_key")[:1]
+                )
+                extra["story_chapters"] = list(
+                    selected("情节结构")
+                    .annotate(first_chapter=Subquery(chapter))
+                    .values_list("first_chapter", flat=True)
+                )
+            if counts.get("伏笔与回收"):
+                result.extend(selected("伏笔与回收")[:1])
+        else:
+            result = list(selected(dimension)[cursor : cursor + limit])
+        ids = [f.id for f in result]
+    else:
+        result = findings.order_by("created_at", "id")
+        ids = findings.values("id")
     order = dict(
         active(m.StudyChapter, owner_id=r.owner_id, version_id=r.version_id).values_list(
             "chapter_key", "ordinal"
         )
     )
     refs = {}
-    for pk, fid, chapter, start in active(
-        m.StudyEvidence, **base, finding_id__in=findings.values("id")
-    ).values_list("id", "finding_id", "chapter_key", "range_start"):
+    for pk, fid, chapter, start in active(m.StudyEvidence, **base, finding_id__in=ids).values_list(
+        "id", "finding_id", "chapter_key", "range_start"
+    ):
         refs.setdefault(fid, []).append((order[chapter], start, pk, chapter))
     rows = []
-    for finding in findings.order_by("created_at", "id"):
+    for finding in result:
         links = sorted(refs.get(finding.id, []))
         rows.append(
             fields(finding, "dimension kind claim exercise")
@@ -581,6 +944,7 @@ def report(request, study_id: UUID, run_id: UUID, generation: int | None = None)
             }
         )
     return fields(rep, "generation summary") | {
+        **extra,
         "coverage": frozen["chapters"],
         "gaps": frozen["gaps"],
         "partial": bool(frozen["gaps"]),
@@ -591,7 +955,7 @@ def report(request, study_id: UUID, run_id: UUID, generation: int | None = None)
 
 
 @api.get(R + "/evidence/{evidence_id}")
-def evidence(request, study_id: UUID, run_id: UUID, evidence_id: UUID):
+def evidence(request, study_id: UUID, run_id: UUID, evidence_id: UUID, context: int | None = None):
     r = run(request.user.id, study_id, run_id)
     ev = one(m.StudyEvidence, owner_id=request.user.id, run_id=r.id, pk=evidence_id)
     ch = one(
@@ -603,9 +967,17 @@ def evidence(request, study_id: UUID, run_id: UUID, evidence_id: UUID):
         409,
         "source_changed",
     )
+    extra = {}
+    text = ch.text_ref
+    if context is not None:
+        require(0 <= context <= 5000)
+        start = max(0, ev.range_start - context)
+        text = ch.text_ref[start : ev.range_end + context]
+        extra = {"text_offset": start, "truncated": len(text) < len(ch.text_ref)}
     return fields(ev, "chapter_key part_no paragraph_id range_start range_end quote") | {
+        **extra,
         "title": ch.title,
-        "text": ch.text_ref,
+        "text": text,
     }
 
 
@@ -686,15 +1058,46 @@ def templates(request, cursor: int = 0, limit: int = 50):
     return result
 
 
-def chapter_parts(r, refs):
+def planned_parts(ch, refs):
+    starts = refs.get("study_offsets", {}).get(str(ch.chapter_key))
+    if not starts:
+        yield from fragments(ch.text_ref, refs.get("segmentation"))
+        return
+    offset = 0
+    for end in starts:
+        yield offset, ch.text_ref[offset:end]
+        offset = end
+    yield offset, ch.text_ref[offset:]
+
+
+def ordered_items(query, base):
+    ordinal = active(
+        m.StudyChapter,
+        owner_id=base["owner_id"],
+        version_id=base["version_id"],
+        chapter_key=OuterRef("chapter_key"),
+    ).values("ordinal")[:1]
+    return query.order_by(Subquery(ordinal), "part_no")
+
+
+def chapter_parts(r, refs, *, pending=False):
     chapters = active(
         m.StudyChapter, owner_id=r.owner_id, version_id=r.version_id, chapter_key__in=refs["keys"]
     ).order_by("ordinal")
-    items = {(x.chapter_key, x.part_no): x for x in active(m.StudyItem, run_id=r.id)}
-    for ch in chapters.iterator(chunk_size=10):
+    rows = active(
+        m.StudyItem, owner_id=r.owner_id, study_id=r.study_id, version_id=r.version_id, run_id=r.id
+    )
+    if pending:
+        rows = rows.exclude(status="completed").defer("result_ref")
+    items = {(x.chapter_key, x.part_no): x for x in rows}
+    if pending:
+        chapters = chapters.filter(chapter_key__in={key for key, _ in items})
+    for ch in chapters.iterator(chunk_size=64):
         require(ch.text_ref is not None, 409, "source_missing")
-        parts = fragments(ch.text_ref, refs.get("segmentation"))
+        parts = planned_parts(ch, refs)
         for index, (offset, text) in enumerate(parts, 1):
+            if pending and (ch.chapter_key, index) not in items:
+                continue
             yield items[ch.chapter_key, index], ch, offset, text
 
 
@@ -721,40 +1124,53 @@ def progress(request, study_id: UUID, run_id: UUID, cursor: int = 0, limit: int 
     task = one(m.Task, owner_id=r.owner_id, study_id=study_id, id=r.task_id)
     require(0 <= cursor and 1 <= limit <= 100)
     base = {"owner_id": r.owner_id, "study_id": study_id, "version_id": r.version_id}
-    rows = list(
-        active(
-            m.StudyItem, **base, run_id=r.id, status="completed", result_ref__isnull=False
-        ).order_by("created_at", "id")[cursor : cursor + limit + 1]
+    # 写回和完成事件在同一事务内，任务锁保证后续完成的分片只追加到末尾。
+    events = list(
+        active(m.TaskEvent, owner_id=r.owner_id, task_id=task.id, kind="study_part_completed")
+        .order_by("seq")
+        .values_list("payload_ref", flat=True)[cursor : cursor + limit + 1]
     )
+    keys = [
+        (UUID(part["chapter_key"]), part["part_no"]) for part in map(json.loads, events[:limit])
+    ]
+    chapters = {key for key, _ in keys}
+    wanted = set(keys)
+    rows = {
+        (row.chapter_key, row.part_no): row.result_ref
+        for row in active(
+            m.StudyItem,
+            **base,
+            run_id=r.id,
+            status="completed",
+            result_ref__isnull=False,
+            chapter_key__in=chapters,
+            part_no__in={part for _, part in wanted},
+        )
+    }
     parts = {}
-    wanted = {(row.chapter_key, row.part_no) for row in rows[:limit]}
-    for ch in active(m.StudyChapter, **base, chapter_key__in={key for key, _ in wanted}).iterator(
-        chunk_size=5
-    ):
+    for ch in active(m.StudyChapter, **base, chapter_key__in=chapters).iterator(chunk_size=5):
         require(ch.text_ref is not None, 404, "source_missing")
-        for index, part in enumerate(
-            fragments(ch.text_ref, task.input_refs.get("segmentation")), 1
-        ):
+        for index, part in enumerate(planned_parts(ch, task.input_refs), 1):
             if (ch.chapter_key, index) in wanted:
                 parts[ch.chapter_key, index] = part
     result = []
-    for row in rows[:limit]:
-        part = ensure(parts.get((row.chapter_key, row.part_no)))
+    for key in keys:
+        part = ensure(parts.get(key))
         result.append(
             {
-                "chapter_key": row.chapter_key,
-                "part_no": row.part_no,
-                "findings": [observed(item, *part) for item in json.loads(row.result_ref)],
+                "chapter_key": key[0],
+                "part_no": key[1],
+                "findings": [observed(item, *part) for item in json.loads(ensure(rows.get(key)))],
             }
         )
     return {
         "generation": task.generation,
         "items": result,
-        "next_cursor": cursor + limit if len(rows) > limit else None,
+        "next_cursor": cursor + limit if len(events) > limit else None,
     }
 
 
-def statistics(r, refs):
+def measured_parts(parts, statistics):
     """先拼回同一章连续的已完成分片。缺口及换章均截断统计。"""
     chars = paragraphs = sentences = 0
 
@@ -770,26 +1186,29 @@ def statistics(r, refs):
             sentences += len(endings) + int(not endings or endings[-1].end() != len(cleaned))
 
     pieces = []
-    for item, _, offset, text in chapter_parts(r, refs):
+    for item, ch, offset, text in parts:
         if offset == 0 or item.status != "completed":
             count("".join(pieces))
             pieces = []
         if item.status == "completed":
             pieces.append(text)
+        yield item, ch, offset, text
     count("".join(pieces))
-    return {
-        "characters": chars,
-        "paragraphs": paragraphs,
-        "sentences": sentences,
-        "mean_sentence_length": round(chars / max(sentences, 1), 2),
-    }
+    statistics.update(
+        {
+            "characters": chars,
+            "paragraphs": paragraphs,
+            "sentences": sentences,
+            "mean_sentence_length": round(chars / max(sentences, 1), 2),
+        }
+    )
 
 
-def report_observations(run, refs):
+def report_observations(parts):
     """只从本次有效分片取证，不补读未选章节，不让模型自行指定章号或配对。"""
     observations = []
     clues = {}
-    for item, ch, offset, text in chapter_parts(run, refs):
+    for item, ch, offset, text in parts:
         if item.status != "completed":
             continue
         for row in json.loads(item.result_ref):
@@ -865,12 +1284,14 @@ def snapshot(task):
         return None
     gaps = [
         {"chapter_key": str(pk), "part_no": part, "status": status}
-        for pk, part, status in items.exclude(status="completed")
-        .order_by("created_at", "id")
-        .values_list("chapter_key", "part_no", "status")
+        for pk, part, status in ordered_items(items.exclude(status="completed"), base).values_list(
+            "chapter_key", "part_no", "status"
+        )
     ]
     missing = {g["chapter_key"] for g in gaps}
     coverage = [k for k in task.input_refs["keys"] if k not in missing]
+    stats = {}
+    observations = report_observations(measured_parts(chapter_parts(r, task.input_refs), stats))
     report = add(
         m.StudyReport,
         **base,
@@ -879,14 +1300,22 @@ def snapshot(task):
             "chapters": coverage,
             "completed_parts": count,
             "gaps": gaps,
-            "statistics": statistics(r, task.input_refs),
+            "statistics": stats,
         },
-        summary=f"已分析 {count}/{items.count()} 个分片，完整覆盖 {len(coverage)} 章",
+        summary=f"已分析 {count}/{count + len(gaps)} 个分片，完整覆盖 {len(coverage)} 章",
     )
-    for fields_in, citations in report_observations(r, task.input_refs):
-        finding = add(m.StudyFinding, **base, report_id=report.id, **fields_in)
-        for citation in citations:
-            add(m.StudyEvidence, **base, finding_id=finding.id, **citation)
+    for batch in batched(observations, BATCH_SIZE):
+        # 同条 INSERT 的审计时间一致。按现有 created_at、id 排序规则分配随机主键。
+        ids = sorted(uuid4() for _ in batch)
+        findings = []
+        evidence = []
+        for pk, (fields_in, citations) in zip(ids, batch, strict=True):
+            findings.append(m.StudyFinding(id=pk, **base, report_id=report.id, **fields_in))
+            evidence.extend(
+                m.StudyEvidence(**base, finding_id=pk, **citation) for citation in citations
+            )
+        m.StudyFinding.objects.bulk_create(findings)
+        m.StudyEvidence.objects.bulk_create(evidence, batch_size=BATCH_SIZE)
     return report
 
 
@@ -923,47 +1352,134 @@ def parse_findings(output, dimensions):
     return rows
 
 
-def execute_study(node, task):
-    r = one(m.StudyRun, owner_id=task.owner_id, task_id=task.id)
-    has_gaps = False
-    for item, ch, _, text in chapter_parts(r, task.input_refs):
-        if item.status == "completed":
-            continue
-        part = {"chapter_key": item.chapter_key, "part_no": item.part_no}
+def execute_part(root, task, r, entry, stop=None):
+    item, ch, _, text = entry
+    part = {"chapter_key": item.chapter_key, "part_no": item.part_no}
+    with actor(SYSTEM):
+        t, _ = engine.current(root)
+        if stop and stop.is_set():
+            return False
+        if stop is None:
+            node = root
+        else:
+            node = add(
+                m.NodeRun,
+                task_id=t.id,
+                owner_id=t.owner_id,
+                generation=t.generation,
+                node_path=f"study/{item.chapter_key}/{item.part_no}",
+                round_no=0,
+                attempt=1,
+                status="running",
+                lease_owner=uuid4().hex,
+                lease_until=engine.now() + timedelta(minutes=3),
+            )
+            node.study_stop = stop
+        node.study_part = part
+        engine.renew(node, t)
+        change(item, status="running")
+        engine.event(t, "study_part_started", part)
+    try:
+        rows = []
+        if text.strip():
+            output = study_agent.invoke(
+                node, task.input_refs, r.dimensions, ch.ordinal, item.part_no, text
+            )
+            rows = parse_findings(output, r.dimensions)
         with actor(SYSTEM):
             t, _ = engine.current(node)
-            # 多次短调用累计也可能超过节点租期，每片开始时续租。
-            engine.renew(node, t)
-            change(item, status="running")
-            engine.event(t, "study_part_started", part)
-        try:
-            rows = []
-            if text.strip():
-                output = study_agent.invoke(
-                    node, task.input_refs, r.dimensions, ch.ordinal, item.part_no, text
-                )
-                rows = parse_findings(output, r.dimensions)
-            with actor(SYSTEM):
-                t, _ = engine.current(node)
-                if not rows and text.strip():
-                    # 明确的空数组不算覆盖，也不阻塞后面的已选片段。只允许作者手动补跑。
-                    has_gaps = True
-                    change(item, status="failed")
-                    engine.event(t, "study_part_failed", part | {"reason": "study_no_findings"})
-                    continue
+            gap = not rows and bool(text.strip())
+            if gap:
+                change(item, status="failed")
+                engine.event(t, "study_part_failed", part | {"reason": "study_no_findings"})
+            else:
                 change(item, status="completed", result_ref=encode(rows))
                 engine.event(t, "study_part_completed", part)
-        except Exception:
-            with actor(SYSTEM):
-                uncertain = engine.unresolved_calls(task.id, node.generation)
+            if stop is not None:
+                change(node, status="failed" if gap else "completed")
+            return gap
+    except Exception:
+        if stop is not None:
+            stop.set()
+        with actor(SYSTEM):
+            uncertain = active(
+                m.ModelCall, node_run_id=node.id, status__in=["running", "uncertain"]
+            ).exists()
+            state = "uncertain" if uncertain else "failed"
+            active(
+                m.StudyItem, id=item.id, status="running", lock_version=item.lock_version
+            ).update(status=state)
+            if stop is not None:
                 active(
-                    m.StudyItem, id=item.id, status="running", lock_version=item.lock_version
-                ).update(status="uncertain" if uncertain else "failed")
+                    m.NodeRun, id=node.id, status="running", lease_owner=node.lease_owner
+                ).update(status=state)
+        raise
+
+
+def parallel_parts(root, task, r, entries, lanes):
+    # 空出一路就补派。遇到异常时停止补派，在途请求仍各自收尾和计量。
+    stop = Event()
+
+    def worker(entry):
+        try:
+            return execute_part(root, task, r, entry, stop)
+        except Exception:
+            stop.set()
             raise
+        finally:
+            connections.close_all()
+
+    gaps = False
+    error = None
+    entries = iter(entries)
+    pending = set()
+    with ThreadPoolExecutor(max_workers=lanes) as pool:
+        while True:
+            while len(pending) < lanes and not stop.is_set():
+                try:
+                    entry = next(entries)
+                except StopIteration:
+                    break
+                except Exception as exc:  # noqa: BLE001 - 读片失败也要等待在途调用收尾
+                    stop.set()
+                    error = exc
+                    break
+                if not stop.is_set():
+                    pending.add(pool.submit(worker, entry))
+            if not pending:
+                break
+            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                exc = future.exception()
+                if exc is None:
+                    gaps |= future.result()
+                else:
+                    stop.set()
+                    # 其他分片可能被停止标记拦下，优先保留触发停止的原因。
+                    if error is None or getattr(error, "code", None) == "study_stopped":
+                        error = exc
+    if error is not None:
+        raise error
+    return gaps
+
+
+def execute_study(node, task):
+    r = one(m.StudyRun, owner_id=task.owner_id, task_id=task.id)
+    entries = chapter_parts(r, task.input_refs, pending=True)
+    lanes = study_lanes(task.input_refs.get("parallelism", 1))
+    if lanes > 1:
+        has_gaps = parallel_parts(node, task, r, entries, lanes)
+    else:
+        has_gaps = False
+        for entry in entries:
+            has_gaps |= execute_part(node, task, r, entry)
     if has_gaps:
         raise Problem(502, "study_no_findings")
     with actor(SYSTEM):
         t, _ = engine.current(node)
+        if lanes > 1:
+            # 子租约会刷新根节点版本。
+            node.refresh_from_db()
         report = ensure(snapshot(t))
         engine.mark(t, "completed")
         change(node, status="completed", output_ref=str(report.id))
@@ -971,8 +1487,6 @@ def execute_study(node, task):
 
 @api.post(R + "/exports")
 def export_report(request, study_id: UUID, run_id: UUID, generation: int | None = None):
-    from datetime import timedelta
-
     from django.utils.timezone import now
 
     uid = request.user.id
@@ -995,6 +1509,12 @@ def export_report(request, study_id: UUID, run_id: UUID, generation: int | None 
             lines.append(
                 f"- 未完成 {titles[UUID(str(gap['chapter_key']))]} 第 {gap['part_no']} 片（{gap['status']}）"
             )
+        evidence_ids = {pk for row in data["findings"] for pk in row["evidence_ids"]}
+        citations = (
+            active(m.StudyEvidence, owner_id=uid, study_id=study_id, run_id=run_id)
+            .only("id", "quote", "chapter_key", "range_start")
+            .in_bulk(evidence_ids)
+        )
         for row in data["findings"]:
             lines.extend(["", f"## {row['dimension']}"])
             label = {"observation": "原文观察", "inference": "推断"}.get(row["kind"], "依据不足")
@@ -1002,7 +1522,7 @@ def export_report(request, study_id: UUID, run_id: UUID, generation: int | None 
             if row["exercise"]:
                 lines.append("练习　" + row["exercise"])
             for pk in row["evidence_ids"]:
-                ev = one(m.StudyEvidence, owner_id=uid, run_id=run_id, pk=pk)
+                ev = ensure(citations.get(pk))
                 lines.append(
                     f"> {ev.quote[:120]} （{titles[ev.chapter_key]}，{ev.chapter_key}，{ev.range_start}）"
                 )

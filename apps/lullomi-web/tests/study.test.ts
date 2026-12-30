@@ -57,3 +57,43 @@ it('情节按原章序排列，保留未选区间和无引文的空位，跳转�
   ])
   expect(result.map((x) => x.position)).toEqual([2, 3, undefined, 0, undefined, undefined])
 })
+
+it('拆书流仅应用同代连续事件，丢帧及终态要求读取快照', async () => {
+  const { studyEvents } = await import('../src/features/library/study')
+  const state = {
+    generation: 2,
+    last_seq: 4,
+    status: 'running',
+    chapters,
+    items: [part('a', 1, 'queued'), part('c', 1, 'queued')],
+    received_characters: 0,
+  } as import('../src/shared/http').S['StudyProgress']
+  const apply = studyEvents(state)
+  const event = (id: number, type: string, chapter_key = 'a', generation = 2) => ({
+    id,
+    type,
+    payload: { generation, data: { chapter_key, part_no: 1, characters: 37 } },
+  })
+  expect(apply(event(5, 'study_part_started'))).toBe(true)
+  expect(apply(event(6, 'study_part_receiving'))).toBe(true)
+  expect(state.received_characters).toBe(37)
+  expect(apply(event(7, 'study_part_completed'))).toBe(true)
+  expect(state.items[0].status).toBe('completed')
+  expect(state.received_characters).toBe(0)
+  expect(apply(event(9, 'study_part_started', 'c'))).toBe(false)
+  expect(apply(event(8, 'study_part_started', 'c', 1))).toBe(false)
+  expect(apply(event(8, 'completed'))).toBe(false)
+  expect(state.last_seq).toBe(7)
+})
+
+it('短上下文按原章偏移校验包含非 BMP 字符的引文', () => {
+  const excerpt = {
+    text: '灯🌊海',
+    quote: '🌊',
+    text_offset: 1500,
+    range_start: 1501,
+    range_end: 1502,
+  }
+  expect(quoteParts(excerpt)).toEqual(['灯', '🌊', '海'])
+  expect(quoteParts({ ...excerpt, text_offset: 1501 })).toBeUndefined()
+})

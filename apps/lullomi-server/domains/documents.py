@@ -60,7 +60,7 @@ def safe_zip(raw, skill=False, excluded=None):
         raise Problem(422, "invalid_archive") from None
 
 
-def extract(raw, name):
+def extract(raw, name, *, progress=None):
     require(0 < len(raw) <= policy().upload_bytes, 413, "upload_limit")
     suffix = PurePosixPath(name).suffix.lower()
     if suffix == ".docx":
@@ -70,7 +70,13 @@ def extract(raw, name):
         try:
             reader = PdfReader(BytesIO(raw), strict=True)
             require(not reader.is_encrypted and len(reader.pages) <= 500)
-            text = "\f".join(p.extract_text() for p in reader.pages)
+            pages = []
+            total = len(reader.pages)
+            for i, p in enumerate(reader.pages, 1):
+                pages.append(p.extract_text())
+                if progress and (i == 1 or i % 10 == 0 or i == total):
+                    progress("pages", i, total)
+            text = "\f".join(pages)
         except (PdfReadError, ValueError, KeyError, IndexError, TypeError, RecursionError):
             raise Problem(422, "invalid_pdf") from None
     else:

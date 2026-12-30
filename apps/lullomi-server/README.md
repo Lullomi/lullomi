@@ -45,6 +45,7 @@ uv run --locked python -m uvicorn config.asgi:application --host 127.0.0.1 --por
 | LULLOMI_MODEL_KEY | 单独的 Fernet 主密钥，保存和使用模型凭据时需要 |
 | LULLOMI_FILES / LULLOMI_BACKUPS | 私有附件目录与受限备份目录。必须相互独立。未设备份目录时禁用站点备份 |
 | LULLOMI_HOSTS / LULLOMI_SECURE / LULLOMI_TRUST_PROXY | 逗号分隔的主机名、安全 Cookie、受信代理 HTTPS 标头。代理选项默认关闭 |
+| LULLOMI_STUDY_PARALLELISM | 单次拆书分析的分片并发上限。正整数，默认 5，封顶 5。作者默认选 1，实际还受站点 worker_limit 限制。API 与 Worker 使用相同值。原生启动时在根目录 config.conf 的 `[web]` 下设置 `study_parallelism`（1～5），重启生效 |
 | LULLOMI_REGISTER_LIMIT / LULLOMI_LOGIN_LIMIT | API 正整数。每个来源和账号分别计数，默认注册 5 次/小时、登录 10 次/15 分钟。所有 API 进程使用同一设置 |
 | LULLOMI_REAL_IP_PROXIES | 可选，逗号分隔的直连代理 IP。仅这些代理可以用单个 `X-Real-IP` 提供来源地址，默认只看直连地址 |
 | LULLOMI_PRIVATE_ENDPOINTS | 部署者批准的完整内网模型地址列表，逗号分隔，不含尾斜杠。默认不开放内网地址 |
@@ -62,6 +63,12 @@ API 的 `X-Frame-Options` 为 `DENY`。关闭 Uvicorn 原始访问日志，使�
 
 - 管理命令默认用 [config.settings](config/settings.py)，需要设置 `LULLOMI_SECRET`。先按[首次配置](#首次配置)准备测试变量，无需启动常驻 API 和 Worker。
 - [pytest 配置](pyproject.toml)指定 [config.test_settings](config/test_settings.py)，使用临时附件目录、内存邮箱和合成模型响应。数据库连接仍继承 `PG*`，pytest-django 默认创建 `test_` 前缀的独立库，测试账号需有建库权限。不要用环境变量覆盖测试设置。
+
+### 长篇拆书
+
+Web 上传达到 4 MiB 时使用后台分章。API 与常驻 Worker 需共用数据库与私有附件目录。请先更新 Worker 和 API，再更新 Web。处理本地文件占用一个根任务名额，无须模型配置或外发权限。暂停、撤权和重试语义见[拆书契约](../../doc/04-API接口规范.md#5-账号级拆书接口)。
+
+分析的并发数按每个根任务计算，每个在途分片可能占用独立数据库连接和模型请求。站点根任务数不等于全站模型请求数。部署时按连接余量和模型配额设置上限，设为 1 可将执行限制到单路。完整提示词、分片数和按次计量规则保持不变。
 
 ### 常规回归
 

@@ -8,13 +8,24 @@ import {
   type RouteLocationNormalized,
 } from 'vue-router'
 import { Lock, FileUp, ArrowRight, Trash2, Plus, History, BookOpen } from '@lucide/vue'
-import { api, list, profiles, upload, useAction, message, type S } from '../../shared/http'
+import {
+  api,
+  list,
+  profiles,
+  upload,
+  uploadWithProgress,
+  Problem,
+  useAction,
+  message,
+  type S,
+} from '../../shared/http'
+import StudyWindow from './StudyWindow.vue'
 import Manifest from './Manifest.vue'
 import Templates from './Templates.vue'
 import StudyHistory from './StudyHistory.vue'
 import StudyLoading from './StudyLoading.vue'
 import StudyRun from './StudyRun.vue'
-import { hints } from './study'
+import { hints, studyRuns } from './study'
 import Cover from '../../shared/Cover.vue'
 import Modal from '../../shared/Modal.vue'
 
@@ -49,6 +60,29 @@ const encoding = ref('utf-8'),
 const view = ref<'setup' | 'history' | 'reading'>('setup'),
   runId = ref('')
 let historyRequest: Promise<S['StudyRunInfo'][]> | undefined
+const lanes = ref(1)
+const percent = ref<number>()
+const importing = ref<S['StudyImportState']>()
+const pending = ref(route.query.import === '1')
+const importLabels: Record<string, string> = {
+  queued: '已上传，正在等待后台解析。长时间没有进展时请检查 Worker 是否运行。',
+  extract: '正在提取原文并识别章节…',
+  pages: '正在读取 PDF 页面',
+  chapters: '正在保存章节',
+}
+const importErrors: Record<string, string> = {
+  invalid_encoding: '请检查文本编码后重新上传。',
+  no_text: '未提取到有效文字。请上传含可复制文字的文件。',
+  invalid_archive: '无法读取 DOCX，请检查文件后重新上传。',
+  invalid_pdf: '无法读取 PDF，请检查文件是否完整。',
+  upload_limit: '提取的文本超过站点上限，请分开上传。',
+  site_restored: '站点已恢复，请重新上传未处理完的文件。',
+}
+const importFailed = computed(
+  () => importing.value && !['queued', 'running', 'completed'].includes(importing.value.status),
+)
+let timer: number | undefined
+let checks = 0
 let disposed = false
 function isCurrentPage() {
   return !disposed && route.path === pagePath
@@ -75,6 +109,7 @@ const stopError = router.onError((_, to) => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  clearTimeout(timer)
   historyRequest = undefined
   stopAfter()
   stopError()
@@ -174,13 +209,53 @@ function openRun(rid: string) {
 }
 let key = ''
 async function load() {
-  ;[detail.value, runs.value, models.value, templates.value] = await Promise.all([
-    api<S['StudyDetail']>(base),
-    list<S['StudyRunInfo']>(base + '/runs'),
-    profiles(),
-    list<S['TemplateWithDimensions']>('/study-templates'),
-  ])
-  if (!connection.value) model.value = models.value[0]?.id || ''
+  const history = studyRuns(base, String(route.query.run || ''), String(route.query.task || ''))
+  const chapterData = api<S['StudyDetail']>(base)
+  const [data, rows] = await Promise.all([chapterData, history])
+  if (!isCurrentPage()) return
+  detail.value = data
+  runs.value = rows
+}
+async function choices() {
+  try {
+    const [connections, available] = await Promise.all([
+      profiles(),
+      list<S['TemplateWithDimensions']>('/study-templates'),
+    ])
+    if (!isCurrentPage()) return
+    models.value = connections
+    templates.value = available
+    if (!connection.value) model.value = connections[0]?.id || ''
+  } catch (e) {
+    if (isCurrentPage()) info.value = message(e)
+  }
+}
+async function pollImport() {
+  clearTimeout(timer)
+  pending.value = true
+  error.value = ''
+  try {
+    const result = await api<S['StudyImportState']>(base + '/import')
+    if (!isCurrentPage() || !pending.value) return
+    importing.value = result
+    if (result.status === 'completed') {
+      const data = await api<S['StudyDetail']>(base)
+      if (!isCurrentPage() || !pending.value) return
+      detail.value = data
+      pending.value = false
+      if (route.query.import && (await canRedirect()))
+        await router.replace({ query: { view: 'setup' } })
+    } else if (!importFailed.value) {
+      // 空闲 Worker 很快就能完成分章。队列繁忙时逐渐降低查询频率。
+      const delay = Math.min(
+        250 * 2 ** Math.min(checks++, 3),
+        result.status === 'queued' ? 2000 : 750,
+      )
+      timer = window.setTimeout(pollImport, delay)
+    }
+  } catch (e) {
+    if (isCurrentPage() && pending.value) error.value = message(e)
+  }
 }
 const initialLoading = ref(true)
 onMounted(async () => {
@@ -191,8 +266,20 @@ onMounted(async () => {
       .finally(() => (initialLoading.value = false))
     return
   }
+  void choices()
+  if (pending.value) {
+    await pollImport()
+    initialLoading.value = false
+    return
+  }
   await run(async () => {
-    await load()
+    try {
+      await load()
+    } catch (e) {
+      if (!(e instanceof Problem && e.code === 'study_not_ready')) throw e
+      if (isCurrentPage()) await pollImport()
+      return
+    }
     if (!isCurrentPage()) return
     if (route.query.task) {
       const row = runs.value.find((r) => r.task_id === route.query.task)
@@ -210,12 +297,22 @@ async function choose(f?: File) {
   if (fileInput.value) fileInput.value.value = ''
   uploadName.value = f.name
   await run(async () => {
-    const study = await upload<S['StudyUpload']>(
-      '/studies?encoding=' + (/\.(md|markdown|txt)$/i.test(f.name) ? encoding.value : 'utf-8'),
-      f,
-    )
-    if (await canRedirect()) await router.push('/study/' + study.study_id)
+    const query = '?encoding=' + (/\.(md|markdown|txt)$/i.test(f.name) ? encoding.value : 'utf-8')
+    if (f.size >= 4 * 1024 * 1024) {
+      percent.value = 0
+      const job = await uploadWithProgress<S['StudyImport']>(
+        '/study-imports' + query,
+        f,
+        crypto.randomUUID(),
+        (p) => (percent.value = p),
+      )
+      if (await canRedirect()) await router.push('/study/' + job.study_id + '?import=1')
+    } else {
+      const study = await upload<S['StudyUpload']>('/studies' + query, f)
+      if (await canRedirect()) await router.push('/study/' + study.study_id)
+    }
   })
+  percent.value = undefined
   uploadName.value = ''
 }
 async function check() {
@@ -224,6 +321,7 @@ async function check() {
   await run(async () => {
     const result = await api<S['StudyPreview']>(base + '/preview', 'POST', {
       scope: scope.value,
+      parallelism: lanes.value,
       chapter_ids: scope.value === 'selected' ? selected.value : [],
       dimensions: dimensions.value,
       template_version_id: template.value || null,
@@ -253,7 +351,7 @@ function start() {
     preview.value = undefined
     openingRun.value = true
     try {
-      runs.value = await list(base + '/runs')
+      runs.value = await studyRuns(base, result.run_id)
       if (await canRedirect()) openRun(result.run_id)
     } catch (e) {
       throw Error('拆书任务已提交，请刷新后查看历次报告。' + message(e))
@@ -267,6 +365,8 @@ function remove() {
     run(async () => {
       historyRequest = undefined
       await api(base, 'DELETE')
+      clearTimeout(timer)
+      pending.value = false
       detail.value = undefined
       runs.value = []
       runId.value = ''
@@ -317,7 +417,8 @@ function remove() {
         >
           <FileUp />
           <h2 :title="uploadName">{{ uploadName || '把小说拖到这里' }}</h2>
-          <p v-if="busy">文件较大时，解析章节可能需要一些时间。</p>
+          <progress v-if="percent != null" aria-label="文件上传进度" :value="percent" max="100" />
+          <p v-else-if="busy">文件较大时，解析章节可能需要一些时间。</p>
           <p v-else>支持 TXT、Markdown、DOCX 和文字版 PDF</p>
           <label class="row"
             >文本编码<select v-model="encoding" :disabled="busy">
@@ -333,7 +434,10 @@ function remove() {
             @change="choose(fileInput?.files?.[0])"
           />
           <button class="primary" @click="fileInput?.click()" :disabled="busy" :aria-busy="busy">
-            <StudyLoading v-if="busy">正在上传并解析…</StudyLoading>
+            <StudyLoading v-if="percent != null">{{
+              percent === 100 ? '正在确认上传…' : '正在上传 ' + percent + '%'
+            }}</StudyLoading>
+            <StudyLoading v-else-if="busy">正在上传并解析…</StudyLoading>
             <template v-else>选择小说</template>
           </button>
           <small>请使用有权分析的文本。先核对章节，确认前不调用模型。</small>
@@ -347,17 +451,50 @@ function remove() {
             class="item"
             v-for="item in items.filter((x) => x.title.includes(q))"
             :key="item.id"
-            :to="'/study/' + item.id"
+            :to="
+              '/study/' +
+              item.id +
+              (['importing', 'import_failed'].includes(item.status) ? '?import=1' : '')
+            "
             ><Cover style="width: 76px" :title="item.title" />
             <div class="stack">
               <h3>{{ item.title }}</h3>
-              <span class="row">查看章节与报告<ArrowRight /></span></div
+              <span class="row"
+                >{{
+                  item.status === 'importing'
+                    ? '查看解析进度'
+                    : item.status === 'import_failed'
+                      ? '解析失败'
+                      : '查看章节与报告'
+                }}<ArrowRight
+              /></span></div
           ></RouterLink>
           <p v-if="initialLoading">正在读取拆书记录…</p>
           <p v-else-if="!items.length && !busy">还没有拆书记录。上传的小说与书架作品分开保存。</p>
         </section>
       </div></template
     >
+    <section v-else-if="pending" class="card stack">
+      <h2>{{ importFailed ? '解析未完成' : '正在解析章节' }}</h2>
+      <p v-if="importFailed" role="alert">
+        {{ importErrors[importing?.reason || ''] || '请检查文件格式和内容，返回列表重新上传。' }}
+      </p>
+      <button v-else-if="error" @click="pollImport">重新读取进度</button>
+      <template v-else>
+        <StudyLoading role="status"
+          >{{ importLabels[importing?.stage || 'queued'] }}
+          <span v-if="importing?.total">{{ importing.done }} / {{ importing.total }}</span>
+        </StudyLoading>
+        <progress
+          v-if="importing?.total"
+          :value="importing.done"
+          :max="importing.total"
+          aria-label="解析进度"
+        />
+        <p>可以离开页面，稍后从「我的拆书」查看。确认分析前不会调用模型。</p>
+      </template>
+      <button class="danger right" :disabled="busy" @click="remove"><Trash2 />删除拆书</button>
+    </section>
     <p v-else-if="openingRun" class="loading">
       <StudyLoading role="status">正在读取拆书进度…</StudyLoading>
     </p>
@@ -412,8 +549,14 @@ function remove() {
                 {{ selected.length === detail.chapters.length ? '清空选章' : '全选章节' }}
               </button>
             </div>
-            <div class="chapters scroll">
-              <label v-for="ch in detail.chapters" :key="ch.id" class="row"
+            <StudyWindow
+              class="chapters"
+              :rows="detail.chapters"
+              :height="48"
+              grid
+              v-slot="{ row: ch }"
+            >
+              <label class="row" :title="ch.title"
                 ><input
                   v-if="scope === 'selected'"
                   type="checkbox"
@@ -422,7 +565,7 @@ function remove() {
                 /><BookOpen v-else /><small>{{ String(ch.ordinal).padStart(2, '0') }}</small
                 ><span>{{ ch.title }}</span></label
               >
-            </div>
+            </StudyWindow>
             <header class="row between wrap">
               <h2>分析维度</h2>
               <div class="row">
@@ -462,10 +605,22 @@ function remove() {
             >
             <RouterLink v-else class="outline" to="/models">配置个人模型</RouterLink
             ><small>{{ connection?.endpoint }}</small>
+            <label
+              >并发分析<select v-model.number="lanes" :disabled="busy">
+                <option v-for="n in [1, 2, 3, 5]" :key="n" :value="n">
+                  {{ n }} 路{{ n === 1 ? '（默认）' : '' }}
+                </option>
+              </select></label
+            >
+            <small v-if="lanes > 1"
+              >多片同时发送，可能触发服务方限流。暂停后已发出的请求仍可能计费。</small
+            >
             <div class="row between rule">
               将发送<strong>{{ scope === 'all' ? '全书' : '选章' }} {{ count }} 章</strong>
             </div>
-            <p>内置拆书智能体「析墨」逐片分析所选章节，使用你选择的模型和模板。费用按实际用量统计。</p>
+            <p>
+              内置拆书智能体「析墨」逐片分析所选章节，使用你选择的模型和模板。费用按实际用量统计。
+            </p>
             <small class="row"><Lock />报告仅自己可见</small>
             <p v-if="prompt" role="status">{{ prompt }}</p>
             <button
@@ -499,7 +654,11 @@ function remove() {
         <p>{{ preview.keys.length }} 章 · {{ Object.keys(preview.dims).join('、') }}</p>
         <strong>原文 {{ preview.source_characters }} 个字符</strong>
         <p v-if="preview.part_count != null">
-          共 {{ preview.part_count }} 片，预计调用模型 {{ preview.estimated_calls }} 次，不含手动重试。
+          共 {{ preview.part_count }} 片，预计调用模型
+          {{ preview.estimated_calls }} 次，不含手动重试。
+        </p>
+        <p v-if="preview.parallelism">
+          本次最多同时分析 {{ preview.parallelism }} 片，受站点和模型服务限制。
         </p>
         <div v-if="preview.requires_call_confirmation" class="panel stack">
           <p>调用次数较多，每片都会重复发送完整提示词。可减少选章或换用更大上下文窗口的模型。</p>
@@ -509,7 +668,9 @@ function remove() {
           </label>
         </div>
         <div class="scroll">
-          <p v-for="k in preview.keys" :key="k">{{ titles.get(k) }}</p>
+          <StudyWindow :rows="preview.keys" :height="36" v-slot="{ row: k }">
+            <p :title="titles.get(k)">{{ titles.get(k) }}</p>
+          </StudyWindow>
           <div v-for="item in requirements" :key="item.name" class="panel">
             <strong>{{ item.name }}</strong>
             <p>{{ preview.dims[item.name] }}</p>
@@ -518,10 +679,16 @@ function remove() {
           </div>
         </div>
         <p>
-          每片都会将析墨的完整提示词、分析要求和该片原文发送至 {{ preview.endpoint }} 的 {{ preview.model_name }}。不联网搜索，费用按实际用量统计。
+          每片都会将析墨的完整提示词、分析要求和该片原文发送至 {{ preview.endpoint }} 的
+          {{ preview.model_name }}。不联网搜索，费用按实际用量统计。
         </p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <button class="primary" :disabled="busy || (preview.requires_call_confirmation && !callsConfirmed)" :aria-busy="busy" @click="start">
+        <button
+          class="primary"
+          :disabled="busy || (preview.requires_call_confirmation && !callsConfirmed)"
+          :aria-busy="busy"
+          @click="start"
+        >
           <StudyLoading v-if="busy">正在提交拆书任务…</StudyLoading>
           <template v-else>确认并开始拆书</template>
         </button>
@@ -563,6 +730,10 @@ function remove() {
 .drop select {
   width: auto;
 }
+progress {
+  width: min(100%, 320px);
+  accent-color: var(--primary);
+}
 .primary[aria-busy='true'] {
   opacity: 1;
   cursor: progress;
@@ -589,14 +760,12 @@ function remove() {
   align-self: start;
 }
 .chapters {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(205px, 100%), 1fr));
-  gap: 18px;
   border-bottom: 1px solid var(--line);
   padding-bottom: 26px;
   max-height: 38vh;
 }
 .chapters label {
+  min-height: 44px;
   overflow-wrap: anywhere;
 }
 .chapters svg {
@@ -620,8 +789,7 @@ function remove() {
   margin-top: 4px;
 }
 @media (max-width: 820px) {
-  .dimensions,
-  .chapters {
+  .dimensions {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px 10px;
   }
