@@ -1763,6 +1763,334 @@ for (const count of [100, 1200]) {
   })
 }
 
+test('拆书千章目录定位中断、按章研读并在窄屏保留筛选，不发起分析', async ({ page }) => {
+  await withHistory(page)
+  const root = studyUrl + '/runs/nav-run'
+  const chapters = Array.from({ length: 1040 }, (_, i) => ({
+    chapter_key: 'k' + i,
+    ordinal: i + 3,
+    title: '潮声' + (i + 3),
+  }))
+  const items = chapters.flatMap(({ chapter_key }, i) =>
+    Array.from({ length: i < 1031 ? 1 : 2 }, (_, j) => ({
+      chapter_key,
+      part_no: j + 1,
+      status: i < 384 ? 'completed' : i === 384 ? 'uncertain' : 'queued',
+    })),
+  )
+  const dimensions = ['世界观', '文风', '写作手法', '情节结构', '人物关系', '伏笔与回收']
+  const entry = {
+    id: 'nav-run',
+    source_version: 1,
+    scope: 'selected',
+    selected_count: 1040,
+    source_available: true,
+    dimensions: Object.fromEntries(dimensions.map((name) => [name, name])),
+    report_generation: 1,
+    report_generations: [1],
+  }
+  const writes: string[] = []
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().includes('/studies/')) writes.push(req.url())
+  })
+  await page.route(runsUrl, (r) => r.fulfill({ json: { items: [entry], next_cursor: null } }))
+  await page.route(root, (r) =>
+    r.fulfill({
+      json: {
+        status: 'uncertain',
+        generation: 1,
+        chapters,
+        allowed_actions: ['reconcile', 'cancel'],
+        recovery: {
+          parts: [{ chapter_key: 'k384', part_no: 1, call: null }],
+          repeat_parts: [],
+          can_skip: true,
+          review_id: 'check',
+        },
+        items,
+      },
+    }),
+  )
+  await page.route(root + '/report?*', (r) => {
+    const key = new URL(r.request().url()).searchParams.get('chapter_key')
+    const claims = [
+      '以潮汐划定边界',
+      key === 'k97' ? '第一百章的短句' : '全篇的短句',
+      '回声带出新的疑问',
+      '转折发生在入港前',
+      '称谓透露人物远近',
+      '离岸前留下的绳结',
+    ]
+    return r.fulfill({
+      json: {
+        id: 'r',
+        generation: 1,
+        partial: true,
+        summary: '已分析 384/1049 个分片，完整覆盖 384 章',
+        coverage: chapters.slice(0, 384).map((ch) => ch.chapter_key),
+        completed_parts: 384,
+        gaps: items.slice(384),
+        findings: dimensions.map((dimension, i) => ({
+          id: String(i),
+          dimension,
+          kind: 'observation',
+          claim: claims[i],
+          evidence_ids: ['e' + i],
+          evidence_chapters: [key || 'k0'],
+        })),
+      },
+    })
+  })
+  await page.route(root + '/evidence/*', (r) =>
+    r.fulfill({
+      json: {
+        chapter_key: 'k97',
+        part_no: 1,
+        quote: '潮声',
+        text: '潮声又起。',
+        range_start: 0,
+        range_end: 2,
+      },
+    }),
+  )
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await page.goto('/study/nav-study?run=nav-run')
+  const directory = page.getByRole('region', { name: '章节目录' })
+  await expect(directory.getByText('潮声387', { exact: true })).toBeInViewport()
+  await expect(page.getByText('已完成 384 / 1049 个片段')).toBeVisible()
+  await expect(page.getByText('全篇的短句')).toBeVisible()
+  expect(await directory.locator('.cell').count()).toBeLessThan(40)
+  if (process.env.LULLOMI_CAPTURE)
+    await page.screenshot({ path: process.env.LULLOMI_CAPTURE + '/study-long.png' })
+  for (const width of [320, 360, 390, 768, 820, 821, 900, 1024, 1280, 1440, 1680]) {
+    await page.setViewportSize({ width, height: 844 })
+    await expect(button(page, '核对并继续')).toBeInViewport()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+    if (width === 821 && process.env.LULLOMI_CAPTURE)
+      await page.screenshot({ path: process.env.LULLOMI_CAPTURE + '/study-mid.png' })
+  }
+  await page.setViewportSize({ width: 1024, height: 768 })
+  await button(page, '更多任务操作').click()
+  page.once('dialog', (dialog) => dialog.dismiss())
+  await button(page, '取消任务').click()
+  await page.keyboard.press('Escape')
+  await directory.getByText('潮声387', { exact: true }).click()
+  await expect(page.getByRole('dialog')).toContainText('潮声387')
+  await page.keyboard.press('Escape')
+  const search = page.getByLabel('搜索章节名或目录序号')
+  await page.getByLabel('章节状态').selectOption('uncertain')
+  await expect(directory.locator('.cell')).toHaveCount(1)
+  await button(page, '定位异常').click()
+  await search.fill('潮声100')
+  await directory.getByText('潮声100', { exact: true }).click()
+  await expect(page.getByText('第一百章的短句')).toBeVisible()
+  await button(page, '查看文风').click()
+  await expect(directory).toBeHidden()
+  await button(page, '报告总览').click()
+  await button(page, '全部选章').click()
+  await expect(page.getByText('全篇的短句')).toBeVisible()
+  await page.setViewportSize({ width: 390, height: 844 })
+  if (process.env.LULLOMI_CAPTURE)
+    await page.screenshot({ path: process.env.LULLOMI_CAPTURE + '/study-long-mobile.png' })
+  await button(page, '章节目录').click()
+  await expect(search).toHaveValue('潮声100')
+  await button(page, '定位异常').click()
+  await expect(directory.getByText('潮声387', { exact: true })).toBeInViewport()
+  await button(page, '部分报告').click()
+  await expect(page.getByText('全篇的短句')).toBeVisible()
+  await expect(button(page, '核对并继续')).toBeInViewport()
+  await button(page, '章节目录').click()
+  await directory.getByText('潮声388', { exact: true }).click()
+  await expect(page.getByText(/本章暂无可读片段/)).toBeVisible()
+  await button(page, '返回部分报告').click()
+  await button(page, '新建分析').click()
+  await button(page, '返回本次').click()
+  await expect(button(page, '核对并继续')).toBeEnabled()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBeTruthy()
+  expect(writes).toEqual([])
+})
+
+test('拆书回看旧版缺口时只核对最新任务，慢报告不阻塞核对', async ({ page }) => {
+  await withHistory(page)
+  const root = studyUrl + '/runs/nav-run'
+  const chapters = ['首航', '回港', '靠岸'].map((title, i) => ({
+    chapter_key: String(i),
+    ordinal: i + 1,
+    title,
+  }))
+  const items = chapters.map(({ chapter_key }, i) => ({
+    chapter_key,
+    part_no: 1,
+    status: i === 2 ? 'running' : 'completed',
+  }))
+  await page.route(root, (r) =>
+    r.fulfill({
+      json: {
+        status: 'uncertain',
+        generation: 2,
+        chapters,
+        items,
+        allowed_actions: ['reconcile', 'cancel'],
+        recovery: {
+          parts: [{ chapter_key: '2', part_no: 1, call: null }],
+          repeat_parts: [],
+          can_skip: true,
+          review_id: 'check',
+        },
+      },
+    }),
+  )
+  const slow = await holdResponse(page, root + '/report?generation=1', {
+    json: {
+      id: 'version1',
+      generation: 1,
+      partial: true,
+      summary: '第一版仅覆盖首航',
+      coverage: ['0'],
+      findings: [],
+      gaps: items.slice(1).map((part) => ({ ...part, status: 'queued' })),
+    },
+  })
+  await page.goto('/study/nav-study?run=nav-run&generation=1')
+  await slow.requested
+  const task = page.getByRole('region', { name: '本次任务' })
+  await button(page, '核对并继续').click()
+  await expect(page.getByRole('dialog')).toContainText('靠岸')
+  await page.keyboard.press('Escape')
+  await slow.finish()
+  await expect(page.getByText('第一版仅覆盖首航')).toBeVisible()
+  await expect(task).toContainText('待核对 · 靠岸')
+  await expect(
+    page.getByRole('region', { name: '章节目录' }).getByRole('button', { name: /回港/ }),
+  ).toContainText('未覆盖')
+})
+
+test('拆书当前代部分报告保留待核对筛选，历史报告仍显示冻结缺口', async ({ page }) => {
+  const root = studyUrl + '/runs/nav-run'
+  const chapters = [
+    { chapter_key: 'a', ordinal: 1, title: '首航' },
+    { chapter_key: 'b', ordinal: 2, title: '回港' },
+  ]
+  const done = { chapter_key: 'b', part_no: 1, status: 'completed' }
+  const gap = { chapter_key: 'b', part_no: 2, status: 'running' }
+  await page.route(root, (route) => route.fulfill({
+    json: {
+      status: 'uncertain',
+      queue_reason: 'lease_expired',
+      generation: 2,
+      chapters,
+      items: [{ chapter_key: 'a', part_no: 1, status: 'completed' }, done, gap],
+      allowed_actions: ['reconcile', 'cancel'],
+      recovery: {
+        parts: [{ chapter_key: 'b', part_no: 2, call: null }],
+        repeat_parts: [],
+        can_skip: true,
+        review_id: 'lease-check',
+      },
+    },
+  }))
+  await page.route(runsUrl, (route) => route.fulfill({
+    json: {
+      items: [{
+        id: 'nav-run', task_id: 'nav-task', dimensions: {}, source_version: 1,
+        status: 'uncertain', scope: 'all', selected_count: 2, covered_count: 1,
+        source_available: true, report_generation: 2, report_generations: [2, 1],
+      }],
+      next_cursor: null,
+    },
+  }))
+  const report = {
+    id: 'version2', generation: 2, partial: true, summary: '第二版覆盖首航',
+    coverage: ['a'], gaps: [gap], findings: [],
+  }
+  await page.route(root + '/report?generation=1', (route) => route.fulfill({
+    json: {
+      ...report, id: 'version1', generation: 1, summary: '第一版覆盖首航',
+      gaps: [done, gap].map((part) => ({ ...part, status: 'queued' })),
+    },
+  }))
+  const slow = await holdResponse(page, root + '/report?generation=2', { json: report })
+  await page.goto('/study/nav-study?run=nav-run')
+  await slow.requested
+  const directory = page.getByRole('region', { name: '章节目录' })
+  const filter = directory.getByLabel('章节状态')
+  const chapter = directory.getByRole('button', { name: /回港/ })
+  await filter.selectOption('uncertain')
+  await expect(chapter).toContainText('待核对')
+  await slow.finish()
+  await expect(page.getByText('第二版覆盖首航')).toBeVisible()
+  await expect(filter).toHaveValue('uncertain')
+  await expect(chapter).toContainText('待核对')
+  await expect(chapter).toHaveAttribute('title', '回港 · 已完成 1 / 2 个片段')
+  await expect(directory.getByRole('button', { name: /首航/ })).toHaveCount(0)
+  await chapter.click()
+  await expect(page.getByRole('dialog')).toContainText('回港')
+  await page.keyboard.press('Escape')
+
+  await page.getByLabel('报告版本').selectOption('1')
+  await expect(page.getByText('第一版覆盖首航')).toBeVisible()
+  await expect(filter).toHaveValue('')
+  await expect(filter.locator('option[value="uncertain"]')).toHaveCount(0)
+  await expect(chapter).toContainText('未覆盖')
+  await expect(chapter).toHaveAttribute('title', '回港 · 已完成 0 / 2 个片段')
+  await chapter.click()
+  await expect(page.getByText(/这版报告未覆盖该章/)).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await button(page, '核对并继续').click()
+  await expect(page.getByRole('dialog')).toContainText('回港 · 第 2 片')
+})
+
+test('拆书目录在窄屏首次显示时定位当前章，手动滚动后不抢位置', async ({ page }) => {
+  await withHistory(page)
+  const root = studyUrl + '/runs/nav-run'
+  const chapters = Array.from({ length: 400 }, (_, i) => ({
+    chapter_key: String(i),
+    ordinal: i + 1,
+    title: '章节' + (i + 1),
+  }))
+  let current = 250
+  await page.route(root, (r) =>
+    r.fulfill({
+      json: {
+        status: 'running',
+        generation: 1,
+        allowed_actions: ['pause', 'cancel'],
+        chapters,
+        items: chapters.map(({ chapter_key }, i) => ({
+          chapter_key,
+          part_no: 1,
+          status: i < current ? 'completed' : i === current ? 'running' : 'queued',
+        })),
+      },
+    }),
+  )
+  await page.route(root + '/events', (r) => r.fulfill({ status: 204 }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto('/study/nav-study?run=nav-run')
+  await button(page, '章节目录').click()
+  const directory = page.getByRole('region', { name: '章节目录' })
+  await expect(directory.getByText('章节251', { exact: true })).toBeInViewport()
+  await directory.locator('.window').press('Home')
+  await expect(directory.getByText('章节1', { exact: true })).toBeInViewport()
+  current = 270
+  await button(page, '刷新进度').click()
+  await expect(page.getByRole('region', { name: '本次任务' })).toContainText('章节271')
+  await expect(directory.getByText('章节1', { exact: true })).toBeInViewport()
+  await button(page, '定位当前').click()
+  await expect(directory.getByText('章节271', { exact: true })).toBeInViewport()
+  await directory.getByLabel('章节状态').selectOption('completed')
+  const list = directory.locator('.window')
+  await expect(directory.getByText('章节1', { exact: true })).toBeInViewport()
+  await list.evaluate((el) => { el.scrollTop = 480 })
+  await expect(directory.getByText('章节12', { exact: true })).toBeInViewport()
+  const position = await list.evaluate((el) => el.scrollTop)
+  current = 285
+  await button(page, '刷新进度').click()
+  await expect(page.getByRole('region', { name: '本次任务' })).toContainText('章节286')
+  expect(await list.evaluate((el) => el.scrollTop)).toBe(position)
+  await expect(directory.getByText('章节12', { exact: true })).toBeInViewport()
+})
+
 test('拆书长报告按维度翻页，刷新保留结论位置和引文偏移', async ({ page }) => {
   await withHistory(page)
   const root = studyUrl + '/runs/nav-run'

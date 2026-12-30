@@ -2,6 +2,9 @@ import {test,expect,type Page} from '@playwright/test'
 import {createServer} from 'node:http'
 import {start,source,button,newBook,original,finalize} from './fixture'
 // Only the model protocol is simulated. The browser, API, database and worker are independent processes.
+const modelPort = Number(process.env.PLAYWRIGHT_MODEL_PORT || 18646)
+const modelHost = '127.0.0.1:' + modelPort
+const modelEndpoint = 'http://' + modelHost + '/v1'
 const calls:string[]=[]
 let receivedXimo = false
 let author: Awaited<ReturnType<typeof start>>
@@ -20,6 +23,10 @@ const server=createServer(async(req,res)=>{
  const prompt=body.messages.at(-1).content as string;calls.push(prompt)
  const input=prompt.startsWith('{')?JSON.parse(prompt):{}
  if (input.task === 'study') {
+  if (input.text === '雾起。白帆靠岸。' && calls.length === 3) {
+    res.writeHead(503).end()
+    return
+  }
   if (input.text === '等潮。白帆靠岸。' && waitForReading) await waitForReading
   const [system, user] = body.messages
   receivedXimo = system.role === 'system' && user?.role === 'user' && !body.tools &&
@@ -108,6 +115,7 @@ const server=createServer(async(req,res)=>{
    {dimension:'伏笔与回收',claim:first?'铜钱初现':'缺口吻合',kind:'observation',quote:input.text,role:first?'setup':'payoff',clue:'缺角铜钱'}
   ])
  }
+ else if (input.task === 'study' && input.text === '雾薄。白帆靠岸。' && calls.length === 2) answer = '[]'
  else if(input.dimensions && input.text==='第二段。' && waitForReading){
   res.writeHead(200, {'Content-Type': 'text/event-stream'})
   res.write('data: '+JSON.stringify({choices:[{delta:{content:'['}}]})+'\n\n')
@@ -134,10 +142,10 @@ const server=createServer(async(req,res)=>{
  for(const content of [answer.slice(0,2),answer.slice(2)]){res.write('data: '+JSON.stringify({choices:[{delta:{content}}]})+'\n\n');await new Promise(done=>setTimeout(done,90))}
  res.end('data: {"usage":{"prompt_tokens":20,"completion_tokens":8}}\n\ndata: [DONE]\n\n')
 })
-test.beforeAll(async()=>{await new Promise<void>((resolve,reject)=>server.once('error',reject).listen(18646,'127.0.0.1',resolve))})
+test.beforeAll(async()=>{await new Promise<void>((resolve,reject)=>server.once('error',reject).listen(modelPort,'127.0.0.1',resolve))})
 test.afterAll(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()))})
 test.beforeEach(async({page:p})=>{
- calls.length=0;author=await start(p);await p.goto('/models');await p.getByLabel('显示名称').fill('本机验证');await p.getByLabel('服务地址').fill('http://127.0.0.1:18646/v1');await p.getByLabel('模型名称').fill('local');await button(p,'保存连接').click();await button(p,'测试连接').click();await expect(p.getByText('模型连接测试通过')).toBeVisible();expect(calls).toEqual(['请回复 OK'])
+ calls.length=0;author=await start(p);await p.goto('/models');await p.getByLabel('显示名称').fill('本机验证');await p.getByLabel('服务地址').fill(modelEndpoint);await p.getByLabel('模型名称').fill('local');await button(p,'保存连接').click();await button(p,'测试连接').click();await expect(p.getByText('模型连接测试通过')).toBeVisible();expect(calls).toEqual(['请回复 OK'])
 })
 async function generate(p:Page,n:number){await button(p,'预览输入').click();await p.getByRole('button',{name:'生成第 '+n+' 章候选稿'}).click();await expect(p.getByText(/待审核/).first()).toBeVisible({timeout:10000})}
 for(const old of [false,true])test((old?'旧稿':'新书')+'主笔，拒绝、采纳、手写和审稿定稿',async({page:p})=>{
@@ -146,7 +154,7 @@ for(const old of [false,true])test((old?'旧稿':'新书')+'主笔，拒绝、�
 })
 test('拆书只发送选章，六类报告、原文对读、摘编、导出与回看',async({page:p})=>{
  receivedXimo = false
- await p.goto('/study');await p.locator('input[type=file]').setInputFiles(source);await p.getByText('手动选章').click();await p.getByLabel(/靠岸/).check();await button(p,'预览拆书范围').click();await expect(p.getByText(/1 章 · 世界观/)).toBeVisible();expect(calls).toHaveLength(1);await button(p,'确认并开始拆书').click();await expect(p.getByRole('button',{name:'原文对读 1'})).toHaveCount(6,{timeout:12000});expect(calls).toHaveLength(2);expect(calls[1]).not.toContain('旧伤');await button(p,'原文对读 1').first().click();await expect(p.locator('mark')).toHaveText('白帆靠岸。');await p.getByLabel('摘编写法').fill('转场时用景物承接');await button(p,'保存笔记').click();await expect(p.getByText('已保存为私有笔记')).toBeVisible();const [f]=await Promise.all([p.waitForEvent('download',{timeout:6000}),button(p,'导出报告').click()]);expect(await f.failure()).toBeNull();
+ await p.goto('/study');await p.locator('input[type=file]').setInputFiles(source);await p.getByText('手动选章').click();await p.getByLabel(/靠岸/).check();await button(p,'预览拆书范围').click();await expect(p.getByText(/1 章 · 世界观/)).toBeVisible();expect(calls).toHaveLength(1);await button(p,'确认并开始拆书').click();await expect(p.getByRole('button',{name:'原文对读 1'})).toHaveCount(6,{timeout:12000});expect(calls).toHaveLength(2);expect(calls[1]).not.toContain('旧伤');await p.getByRole('button',{name:/原文对读 1$/}).first().click();await expect(p.locator('mark')).toHaveText('白帆靠岸。');await button(p,'摘成笔记').click();await p.getByLabel('摘编写法').fill('转场时用景物承接');await button(p,'保存笔记').click();await expect(p.getByText('已保存为私有笔记')).toBeVisible();const [f]=await Promise.all([p.waitForEvent('download',{timeout:6000}),button(p,'导出报告').click()]);expect(await f.failure()).toBeNull();
  expect(receivedXimo).toBe(true)
  const readingURL = p.url()
  await button(p, '账号菜单').click()
@@ -158,8 +166,8 @@ test('拆书只发送选章，六类报告、原文对读、摘编、导出与�
  await expect(p).toHaveURL(readingURL)
  await button(p, '历次报告').click()
  await p.getByRole('button',{name:/已完成/}).click()
- await expect(button(p,'原文对读 1')).toHaveCount(6)
- await p.goto('/library');await expect(p.getByText('转场时用景物承接')).toBeVisible();await p.getByRole('link',{name:'通知'}).click();await p.getByText('查看来源').click();await expect(button(p,'原文对读 1')).toHaveCount(6);expect(calls).toHaveLength(2)
+ await expect(p.getByRole('button',{name:/原文对读 1$/})).toHaveCount(6)
+ await p.goto('/library');await expect(p.getByText('转场时用景物承接')).toBeVisible();await p.getByRole('link',{name:'通知'}).click();await p.getByText('查看来源').click();await expect(p.getByRole('button',{name:/原文对读 1$/})).toHaveCount(6);expect(calls).toHaveLength(2)
 })
 test('选区精修从两份候选各取一段，合并后保留选区外的文本',async({page:p})=>{
  await newBook(p);await button(p,'允许本书使用外部模型').click();const e=p.locator('.tiptap');await e.fill('前🌊原文后');await expect(p.getByText('已同步',{exact:true})).toBeVisible()
@@ -223,7 +231,7 @@ test('问这本书只查截止章内定稿，有证据才能摘记',async({page:
 })
 test('重新分章后选自定义模板，报告摘编文风并按书批准和撤销',async({page:p})=>{
  await newBook(p);await p.goto('/study');await p.locator('input[type=file]').setInputFiles(source);await button(p,'重新分章').click();const dialog=p.getByRole('dialog');await dialog.getByLabel('拆分行号').fill('3');await button(p,'在此分章').click();await dialog.getByLabel('章节名称').fill('风向');await button(p,'保存新目录').click();await expect(p.getByText('核对分章 · 共 3 章')).toBeVisible()
- await button(p,'自定义分析模板').click();await dialog.getByLabel('模板名称').fill('转场研究');await dialog.getByLabel('维度名称').fill('章末钩子');await dialog.getByLabel('我想知道').fill('如何留下疑问？');await button(p,'保存维度').click();await button(p,'保存并选用').click();await p.getByLabel('手动选章').check();await p.getByLabel(/靠岸/).check();await button(p,'预览拆书范围').click();await expect(dialog).toContainText('章末钩子');await button(p,'确认并开始拆书').click();await expect(button(p,'原文对读 1')).toHaveCount(1,{timeout:12000});expect(calls[1]).toContain('如何留下疑问');expect(calls[1]).not.toContain('旧伤');await button(p,'原文对读 1').click();await p.getByLabel('摘编写法').fill('用新景物收束段落');await button(p,'摘编为文风候选').click();await p.getByRole('link',{name:'审核文风'}).click();await expect(p.getByText('用新景物收束段落')).toBeVisible();await p.getByLabel('适用场景').fill('收尾');await button(p,'确认并授权').click();await expect(button(p,'撤销授权')).toBeVisible();await button(p,'撤销授权').click();await expect(p.getByText('已撤销',{exact:true})).toBeVisible();expect(calls).toHaveLength(2)
+ await button(p,'自定义分析模板').click();await dialog.getByLabel('模板名称').fill('转场研究');await dialog.getByLabel('维度名称').fill('章末钩子');await dialog.getByLabel('我想知道').fill('如何留下疑问？');await button(p,'保存维度').click();await button(p,'保存并选用').click();await p.getByLabel('手动选章').check();await p.getByLabel(/靠岸/).check();await button(p,'预览拆书范围').click();await expect(dialog).toContainText('章末钩子');await button(p,'确认并开始拆书').click();await expect(p.getByRole('button',{name:/原文对读 1$/})).toHaveCount(1,{timeout:12000});expect(calls[1]).toContain('如何留下疑问');expect(calls[1]).not.toContain('旧伤');await p.getByRole('button',{name:/原文对读 1$/}).click();await button(p,'摘成笔记').click();await p.getByLabel('摘编写法').fill('用新景物收束段落');await button(p,'摘编为文风候选').click();await p.getByRole('link',{name:'审核文风'}).click();await expect(p.getByText('用新景物收束段落')).toBeVisible();await p.getByLabel('适用场景').fill('收尾');await button(p,'确认并授权').click();await expect(button(p,'撤销授权')).toBeVisible();await button(p,'撤销授权').click();await expect(p.getByText('已撤销',{exact:true})).toBeVisible();expect(calls).toHaveLength(2)
 })
 test('画布绑定技能与主笔，等待章纲时换模板版本，原任务按作者修改继续',async({page:p,context})=>{
  await button(p,'技能中心').click();await p.getByLabel('显示名称').fill('景物');await p.getByLabel('技能正文').fill('先写潮声');await button(p,'创建版本').click();await expect(p.getByText('已保存',{exact:true})).toBeVisible()
@@ -285,7 +293,7 @@ test('私人资料导入不外发，按授权定位、冲突重看、确认标�
 })
 
 test('无主笔片段只供子流程使用，条件演算区分数字与文本，临时模型选择随预览确认',async({page:p})=>{
- await button(p,'添加连接').click();await p.getByLabel('显示名称').fill('另一个连接');await p.getByLabel('服务地址').fill('http://127.0.0.1:18646/v1');await p.getByLabel('模型名称').fill('local');await button(p,'保存连接').click();await expect(p.getByText('已保存',{exact:true})).toBeVisible()
+ await button(p,'添加连接').click();await p.getByLabel('显示名称').fill('另一个连接');await p.getByLabel('服务地址').fill(modelEndpoint);await p.getByLabel('模型名称').fill('local');await button(p,'保存连接').click();await expect(p.getByText('已保存',{exact:true})).toBeVisible()
  await button(p,'工作流').click();await button(p,'新建工作流').click();await p.getByLabel('流程名称').fill('对白检查');for(const n of ['正文生成','作者确认','章纲策划']){await button(p,n).click();await p.getByTitle('删除节点').click()}
  await p.getByLabel('保存为无主笔的流程片段').check();await button(p,'添加自定义节点').click();await p.getByLabel('节点操作').selectOption('review');await p.getByRole('textbox',{name:'节点提示词'}).fill('只看对白。');await button(p,'保存版本').click();await expect(p.getByText(/1 个节点 · 流程片段/)).toBeVisible()
  await button(p,'新建工作流').click();await p.getByLabel('流程名称').fill('条件评阅');await button(p,'添加条件分支').click();await p.getByLabel('前置节点').selectOption('writer');await button(p,'连接到当前节点').click();await p.getByLabel('比较来源').selectOption('writer');await p.getByLabel('比较类型').selectOption('number');await p.getByLabel('比较值').fill('1');await button(p,'添加子流程').click();await p.getByLabel('引用流程版本').selectOption({index:1});await p.getByLabel('前置节点').selectOption('writer');await button(p,'连接到当前节点').click();await button(p,'保存版本').click()
@@ -316,7 +324,7 @@ test('模型配置 · 测试连接和主笔均使用同一真实模型 ID 与请
 })
 test('更新服务地址需重新授权，选填单价，分组对账与导出',async({page:p})=>{
  await button(p,'修改地址或密钥').click()
- await p.getByLabel('新服务地址').fill('https://127.0.0.1:18646/v1')
+ await p.getByLabel('新服务地址').fill('https://' + modelHost + '/v1')
  await button(p,'保存并暂停调用').click()
  await expect(p.getByText('待重新授权',{exact:true})).toBeVisible()
  await expect(button(p,'测试连接')).toBeDisabled()
@@ -324,14 +332,14 @@ test('更新服务地址需重新授权，选填单价，分组对账与导出',
  await expect(p.getByRole('alert')).toContainText('核准')
  expect(calls).toHaveLength(1)
  await button(p,'修改地址或密钥').click()
- await p.getByLabel('新服务地址').fill('http://127.0.0.1:18646/v1')
+ await p.getByLabel('新服务地址').fill(modelEndpoint)
  await button(p,'保存并暂停调用').click()
  await button(p,'确认授权此地址').click()
  await expect(button(p,'测试连接')).toBeEnabled()
  expect(calls).toHaveLength(1)
  await button(p,'添加连接').click()
  await p.getByLabel('显示名称').fill('海港计价')
- await p.getByLabel('服务地址').fill('http://127.0.0.1:18646/v1')
+ await p.getByLabel('服务地址').fill(modelEndpoint)
  await p.getByLabel('模型名称').fill('local')
  await p.getByText('选填单价',{exact:true}).click()
  await p.getByLabel('输入单价').fill('5')
@@ -379,6 +387,83 @@ async function studyCapture(p: Page, name: string) {
     await p.screenshot({ path: process.env.LULLOMI_CAPTURE + '/' + name + '.png', fullPage: true })
 }
 
+for (const skip of [true, false]) {
+  test('拆书结果不明，核对后' + (skip ? '跳过存疑片段' : '明确授权重发'), async ({ page }) => {
+    await page.goto('/study')
+    await page.locator('input[type=file]').setInputFiles({
+      ...source,
+      buffer: Buffer.from('第一章 启程\n白帆靠岸。\n第二章 海雾\n雾起。白帆靠岸。\n第三章 灯塔\n白帆靠岸。'),
+    })
+    await button(page, '预览拆书范围').click()
+    await button(page, '确认并开始拆书').click()
+    const review = button(page, '核对并继续')
+    await expect(review).toBeEnabled({ timeout: 12000 })
+    await expect(page.getByText(/已完成 1 \/ 3 个片段/)).toBeVisible()
+    await page.reload()
+    await review.click()
+    const dialog = page.getByRole('dialog', { name: '核对拆书结果' })
+    await expect(dialog).toContainText('第二章 海雾')
+    await expect(dialog).toContainText('第 1 片')
+    await expect(dialog).toContainText('local')
+    await expect(dialog).toContainText('127.0.0.1')
+    await expect(dialog).toContainText('登记时间')
+    await expect(dialog).toContainText('站内调用编号')
+    const submit = button(page, '确认并继续拆书')
+    await expect(submit).toBeDisabled()
+    await studyCapture(page, 'study-reconcile')
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    if (skip) await page.setViewportSize({ width: 390, height: 844 })
+    await review.click()
+    await page.getByLabel(skip ? /跳过以上片段/ : /重新分析以上片段/).check()
+    if (!skip) {
+      await expect(submit).toBeDisabled()
+      await page.getByLabel(/可能重复计费/).check()
+    }
+    await studyCapture(page, skip ? 'study-reconcile-mobile' : 'study-reconcile-retry')
+    expect(calls).toHaveLength(3)
+    await submit.click()
+    await expect(page.getByText(/完整覆盖 [23] 章/)).toBeVisible({ timeout: 12000 })
+    await expect(page.getByLabel('报告版本')).toHaveValue('2')
+    if (skip) await expect(page.getByText(/第二章 海雾.*第 1 片.*已跳过/)).toBeVisible()
+    else await expect(page.getByRole('heading', { name: '拆书报告' })).toBeVisible()
+    expect(calls.slice(1).map((s) => JSON.parse(s).chapter)).toEqual(skip ? [1, 2, 3] : [1, 2, 2, 3])
+  })
+}
+
+test('跳过存疑片段也须确认其他已计量片段的重发费用', async ({ page }) => {
+  await page.goto('/study')
+  await page.locator('input[type=file]').setInputFiles({
+    ...source,
+    buffer: Buffer.from('第一章 启程\n雾薄。白帆靠岸。\n第二章 海雾\n雾起。白帆靠岸。\n第三章 灯塔\n白帆靠岸。'),
+  })
+  await button(page, '预览拆书范围').click()
+  await button(page, '确认并开始拆书').click()
+  await button(page, '核对并继续').click({ timeout: 12000 })
+  const dialog = page.getByRole('dialog', { name: '核对拆书结果' })
+  const repeat = dialog.getByLabel('继续时会重发的片段')
+  await expect(repeat).toContainText('第一章 启程')
+  await expect(repeat).not.toContainText('第三章 灯塔')
+  const skip = dialog.getByLabel(/跳过以上片段/)
+  const retry = dialog.getByLabel(/重新分析以上片段/)
+  const charge = dialog.getByLabel(/可能重复计费/)
+  const submit = button(page, '确认并继续拆书')
+  await skip.check()
+  await expect(submit).toBeDisabled()
+  await charge.check()
+  await expect(submit).toBeEnabled()
+  await retry.check()
+  await expect(charge).not.toBeChecked()
+  await skip.check()
+  await expect(submit).toBeDisabled()
+  expect(calls).toHaveLength(3)
+  await charge.check()
+  await submit.click()
+  await expect(page.getByText(/完整覆盖 2 章/)).toBeVisible({ timeout: 12000 })
+  await expect(page.getByText(/第二章 海雾.*第 1 片.*已跳过/)).toBeVisible()
+  expect(calls.slice(1).map((s) => JSON.parse(s).chapter)).toEqual([1, 2, 1, 3])
+})
+
 test('拆书暂停时等待在途请求结束，自动恢复继续按钮', async ({ page: p }) => {
   let release!: () => void
   waitForReading = new Promise<void>((resolve) => { release = resolve })
@@ -421,6 +506,97 @@ test('拆书暂停时等待在途请求结束，自动恢复继续按钮', async
   }
 })
 
+test('拆书按章先读后手动暂停，部分报告和刷新都保留选章', async ({ page: p }) => {
+  let release!: () => void
+  waitForReading = new Promise<void>((resolve) => { release = resolve })
+  try {
+    await p.goto('/study')
+    await p.locator('input[type=file]').setInputFiles({
+      ...source,
+      buffer: Buffer.from('第一章 首航\n白帆靠岸。\n第二章 灯塔\n白帆靠岸。\n第三章 回港\n第二段。'),
+    })
+    await button(p, '预览拆书范围').click()
+    await button(p, '确认并开始拆书').click()
+    await expect(p.getByText(/第 3 章.*第 1 片.*已收到 1 个字符/)).toBeVisible({ timeout: 12000 })
+    const directory = p.getByRole('region', { name: '章节目录' })
+    const selected = directory.getByRole('button', { name: /灯塔/ })
+    const sample = p.waitForRequest(/\/runs\/[^/]+\/progress\?[^#]*chapter_key=/)
+    await selected.click()
+    const chapter = new URL((await sample).url()).searchParams.get('chapter_key')
+    expect(chapter).toBeTruthy()
+    await expect(p.getByRole('region', { name: '阶段结果' }).getByRole('heading')).toHaveText(
+      '第二章 灯塔 · 第 1 片',
+    )
+    await expect(selected).toHaveAttribute('aria-pressed', 'true')
+
+    const reportUrl = /\/runs\/[^/]+\/report\?/
+    const paused = p.waitForRequest(reportUrl)
+    await button(p, '暂停任务').click()
+    expect(new URL((await paused).url()).searchParams.get('chapter_key')).toBe(chapter)
+    await expect(p.getByRole('heading', { name: '部分报告' })).toBeVisible()
+    await expect(selected).toHaveAttribute('aria-pressed', 'true')
+    expect(new URL(p.url()).searchParams.get('chapter')).toBe(chapter)
+
+    const report = p.waitForRequest(reportUrl)
+    await p.reload()
+    expect(new URL((await report).url()).searchParams.get('chapter_key')).toBe(chapter)
+    await expect(p.getByRole('heading', { name: '部分报告' })).toBeVisible()
+    await expect(selected).toHaveAttribute('aria-pressed', 'true')
+    expect(calls).toHaveLength(4)
+  } finally {
+    release()
+    waitForReading = undefined
+  }
+})
+
+test('另一标签继续拆书时保留当前摘编，保存后可查看最新版', async ({ page: p, context }) => {
+  let release!: () => void
+  waitForReading = new Promise<void>((resolve) => { release = resolve })
+  const other = await context.newPage()
+  try {
+    await p.goto('/study')
+    await p.locator('input[type=file]').setInputFiles({
+      ...source, buffer: Buffer.from('第一章 归航\n白帆靠岸。\n第二章 海\n第二段。'),
+    })
+    await button(p, '预览拆书范围').click()
+    await button(p, '确认并开始拆书').click()
+    await expect(p.getByText(/已收到 1 个字符/)).toBeVisible({ timeout: 12000 })
+    await button(p, '暂停任务').click()
+    await expect(p.getByRole('heading', { name: '部分报告' })).toBeVisible()
+    await button(p, '查看文风').click()
+    await button(p, '摘成笔记').click()
+    const excerpt = p.getByLabel('摘编写法')
+    await excerpt.fill('用归航标记段落结束')
+    const runURL = new URL(p.url())
+    runURL.searchParams.delete('dimension')
+    runURL.searchParams.delete('position')
+    await other.goto(runURL.toString())
+    release()
+    waitForReading = undefined
+    await button(other, '继续拆书').click({ timeout: 12000 })
+    await expect(other.getByRole('heading', { name: '拆书报告' })).toBeVisible({ timeout: 12000 })
+    const latest = button(p, '查看最新报告')
+    await expect(latest).toBeVisible({ timeout: 12000 })
+    await expect(excerpt).toHaveValue('用归航标记段落结束')
+    const rejected = p.waitForEvent('dialog')
+    p.once('dialog', (d) => d.dismiss())
+    await latest.click()
+    expect((await rejected).message()).toContain('未保存的摘编')
+    await expect(excerpt).toHaveValue('用归航标记段落结束')
+    await button(p, '保存笔记').click()
+    await expect(p.getByText('已保存为私有笔记')).toBeVisible()
+    await latest.click()
+    await expect(latest).toHaveCount(0)
+    await expect(p.getByLabel('报告版本')).toHaveValue('2')
+    await p.goto('/library')
+    await expect(p.getByText('用归航标记段落结束')).toBeVisible()
+  } finally {
+    release()
+    waitForReading = undefined
+    await other.close()
+  }
+})
+
 test('逐章先读、失败缺口、手动重试和旧代次互不覆盖', async ({ page: p }) => {
   let release!: () => void
   waitForReading = new Promise<void>((resolve) => {
@@ -440,10 +616,22 @@ test('逐章先读、失败缺口、手动重试和旧代次互不覆盖', async
     await expect(p.getByText(/第 2 章.*第 1 片.*已收到 1 个字符/)).toBeVisible({ timeout: 12000 })
     await button(p, '先读已完成片段').click({ timeout: 12000 })
     await expect(p.getByRole('region', { name: '阶段结果' })).toContainText('白帆靠岸。')
+    const directory = p.getByRole('region', { name: '章节目录' })
+    const first = directory.getByRole('button', { name: /初见/ })
+    await first.click()
+    await expect(first).toHaveAttribute('aria-pressed', 'true')
+    await expect(p.getByRole('region', { name: '阶段结果' })).toContainText('白帆靠岸。')
     await expect(button(p, '导出报告')).toHaveCount(0)
     await studyCapture(p, 'study-live')
     release()
     await expect(p.getByRole('heading', { name: '部分报告' })).toBeVisible({ timeout: 12000 })
+    await expect(first).toHaveAttribute('aria-pressed', 'true')
+    await expect(p).toHaveURL(/[?&]chapter=/)
+    await p.reload()
+    await expect(first).toHaveAttribute('aria-pressed', 'true')
+    await button(p, '全部选章').click()
+    await expect(first).toHaveAttribute('aria-pressed', 'false')
+    await expect(p).not.toHaveURL(/[?&]chapter=/)
     await expect(p.getByText(/模型未返回可用的拆书发现/)).toBeVisible()
     await expect(p.getByText(/第二章 告别.*第 1 片/)).toBeVisible()
     expect(calls).toHaveLength(3)
@@ -451,7 +639,8 @@ test('逐章先读、失败缺口、手动重试和旧代次互不覆盖', async
     await button(p, '重试未完成片段').click()
     await expect(p.getByRole('heading', { name: '拆书报告' })).toBeVisible({ timeout: 12000 })
     await expect(p.getByText(/完整覆盖 2 章/)).toBeVisible()
-    await button(p, '文风').click()
+    await button(p, '查看文风').click()
+    await button(p, '摘成笔记').click()
     await p.getByLabel('摘编写法').fill('还没写完')
     let protectedVersion = false
     p.once('dialog', (d) => {
@@ -501,7 +690,7 @@ test('拆书研读保留维度位置，旧目录、笔记与文风独立', async
   await button(p, '确认并开始拆书').click()
   await expect(p.getByRole('heading', { name: '拆书报告' })).toBeVisible({ timeout: 12000 })
   await studyCapture(p, 'study-report')
-  await button(p, '文风').click()
+  await button(p, '查看文风').click()
   await expect(p.locator('mark')).toHaveText('灯影。')
   await button(p, '下一条').click()
   await expect(p.locator('mark')).toHaveText('夜深。')
@@ -513,6 +702,7 @@ test('拆书研读保留维度位置，旧目录、笔记与文风独立', async
   await expect(p.locator('mark')).toHaveText('夜深。')
   await p.setViewportSize({ width: 390, height: 844 })
   await studyCapture(p, 'study-read-mobile')
+  await button(p, '摘成笔记').click()
   await p.getByLabel('笔记标题').fill('停顿的用法')
   await p.getByLabel('摘编写法').fill('留下一次停顿')
   await p.getByLabel('我的想法').fill('用于第三幕')
@@ -552,8 +742,8 @@ test('拆书研读保留维度位置，旧目录、笔记与文风独立', async
   await studyCapture(p, 'study-history')
   await p.getByRole('button', { name: /已完成/ }).click()
   await expect(p.getByText(/本报告来自旧目录/)).toBeVisible()
-  await button(p, '文风').click()
-  await expect(p.getByText(/第一章 初见/).first()).toBeVisible()
+  await button(p, '查看文风').click()
+  await expect(p.getByRole('region', { name: '原文对读' }).getByText(/第一章 初见/)).toBeVisible()
   await expect(p.getByText(/新标题/)).toHaveCount(0)
   expect(calls).toHaveLength(2)
   expect(calls[1]).not.toContain('不应发送')
@@ -566,7 +756,7 @@ test('恢复不含原件的拆书仍可查看报告，不能对读和重新发�
   await p.getByLabel(/靠岸/).check()
   await button(p, '预览拆书范围').click()
   await button(p, '确认并开始拆书').click()
-  await expect(button(p, '原文对读 1')).toHaveCount(6, { timeout: 12000 })
+  await expect(p.getByRole('button', { name: /原文对读 1$/ })).toHaveCount(6, { timeout: 12000 })
   await p.goto('/export')
   const [download] = await Promise.all([
     p.waitForEvent('download'),
@@ -585,12 +775,55 @@ test('恢复不含原件的拆书仍可查看报告，不能对读和重新发�
   await expect(p.getByText(/当前副本没有原文/)).toBeVisible()
   await p.getByRole('button', { name: /已完成/ }).click()
   await expect(button(p, '新建分析')).toHaveCount(0)
-  await expect(button(p, '原文对读 1')).toHaveCount(0)
-  await button(p, '文风').click()
+  await expect(p.getByRole('button', { name: /原文对读 1$/ })).toHaveCount(0)
+  await button(p, '查看文风').click()
   await expect(p.getByRole('heading', { name: '以景物标明场景变化' })).toBeVisible()
   await expect(p.getByText('缺少原件，无法对读。')).toBeVisible()
   await expect(p.locator('mark')).toHaveCount(0)
   expect(calls).toHaveLength(2)
+})
+
+test('恢复多版拆书资料包后，旧报告目录和筛选遵循冻结缺口', async ({ page: p }) => {
+  await p.goto('/study')
+  await p.locator('input[type=file]').setInputFiles({
+    ...source,
+    buffer: Buffer.from('第一章 扬帆\n白帆靠岸。\n第二章 海雾\n雾起。白帆靠岸。\n第三章 灯塔\n白帆靠岸。'),
+  })
+  await button(p, '预览拆书范围').click()
+  await button(p, '确认并开始拆书').click()
+  await button(p, '核对并继续').click({ timeout: 12000 })
+  await p.getByLabel(/重新分析以上片段/).check()
+  await p.getByLabel(/可能重复计费/).check()
+  await button(p, '确认并继续拆书').click()
+  await expect(p.getByText(/完整覆盖 3 章/)).toBeVisible({ timeout: 12000 })
+  await p.goto('/export')
+  const [download] = await Promise.all([
+    p.waitForEvent('download'),
+    (async () => {
+      await button(p, '生成 1 个文件').click()
+      await button(p, '下载个人资料包').click()
+    })(),
+  ])
+  await p.getByRole('link', { name: '恢复资料', exact: true }).click()
+  await p.locator('input[type=file]').setInputFiles(await download.path())
+  await expect(p.getByText(/缺少原件 1 份/)).toBeVisible()
+  await button(p, '确认恢复').click()
+  await expect(p.getByText('已恢复副本')).toBeVisible()
+  await p.goto('/study')
+  await p.getByText('查看章节与报告').first().click()
+  await expect(p.getByText(/当前副本没有原文/)).toBeVisible()
+  await p.getByRole('button', { name: /已完成/ }).click()
+  const directory = p.getByRole('region', { name: '章节目录' })
+  const fog = directory.getByRole('button', { name: /海雾/ })
+  await expect(fog).toContainText('已完成')
+  await p.getByLabel('报告版本').selectOption('1')
+  await expect(fog).toContainText('未覆盖')
+  await expect(p.getByText(/完整覆盖 1 章/)).toBeVisible()
+  await directory.getByLabel('章节状态').selectOption('missing')
+  await expect(directory.locator('.cell')).toHaveCount(2)
+  await expect(fog).toBeVisible()
+  await expect(directory.getByRole('button', { name: /扬帆/ })).toHaveCount(0)
+  expect(calls.slice(1).map((s) => JSON.parse(s).chapter)).toEqual([1, 2, 2, 3])
 })
 
 test('新书策划对话连续追问、锁定、恢复，作者最终确认才建书', async ({ page: p }) => {
@@ -741,7 +974,7 @@ test('策划对话模型读取慢或失败时可编辑预览，刷新后再确�
   }
   await expect(dialog).toContainText('模型列表暂不可读')
   await dialog.getByRole('button', { name: '刷新模型' }).click()
-  await expect(dialog).toContainText('127.0.0.1:18646')
+  await expect(dialog).toContainText(modelHost)
   await expect(dialog).toContainText('灯塔里住着谁？')
   await expect(button(p, '确认发送')).toBeEnabled()
   expect(calls).toHaveLength(1)
@@ -906,7 +1139,7 @@ test('同一本书的 AI 策划明确授权后直接发送，只引用点选的�
   await question.press('Control+Enter')
   await button(p, '预览').click()
   const dialog = p.getByRole('dialog')
-  await expect(dialog).toContainText('127.0.0.1:18646')
+  await expect(dialog).toContainText(modelHost)
   await expect(dialog).not.toContainText('不主动发送的简介')
   await expect(button(p, '确认发送')).toBeDisabled()
   await button(p, '关闭').click()
@@ -1207,7 +1440,7 @@ test('生成中可读片段，排队可暂停恢复，外发未决禁止继续�
 test('本书主笔与审稿模型分别预选，临时改选不影响默认，设置不触发外发', async ({ page: p }) => {
   await button(p, '添加连接').click()
   await p.getByLabel('显示名称').fill('本机审稿')
-  await p.getByLabel('服务地址').fill('http://127.0.0.1:18646/v1')
+  await p.getByLabel('服务地址').fill(modelEndpoint)
   await p.getByLabel('模型名称').fill('review')
   await button(p, '保存连接').click()
   await expect(p.getByText('本机审稿', { exact: true }).first()).toBeVisible()
@@ -1278,6 +1511,15 @@ test('拆书跨章情节保留未选空白，伏笔配对标为推断，往返�
   await expect(button(p, '回收 · 第 3 章')).toHaveAttribute('aria-pressed', 'true')
   await expect(p.locator('mark')).toHaveText(text[5])
   await studyCapture(p, 'study-pair-mobile')
+  await button(p, '报告总览').click()
+  await button(p, '章节目录').click()
+  await p.getByRole('region', { name: '章节目录' }).getByRole('button', { name: /^3/ }).click()
+  await button(p, '查看伏笔与回收').click()
+  await expect(p.locator('mark')).toHaveText(text[5])
+  await expect(p.getByLabel('关联段落')).toContainText(text[1])
+  await p.reload()
+  await expect(p.locator('mark')).toHaveText(text[5])
+  await expect(button(p, '导出整版报告')).toBeVisible()
   expect(await p.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await button(p, '埋设 · 第 1 章').click()
   await expect(p.locator('mark')).toHaveText(text[1])
@@ -1875,6 +2117,10 @@ test('拆书双路中首章仍在等待时，另一路连续完成后面三章',
     await expect(page.getByLabel('阶段结果').locator('h3')).toHaveText([
       /第二章 岸/, /第三章 海/, /第四章 晨/,
     ])
+    await page.getByRole('region', { name: '章节目录' }).getByText('第三章 海').click()
+    await expect(page.getByLabel('阶段结果').locator('h3')).toHaveText([/第三章 海/])
+    await button(page, '全部选章').click()
+    await expect(page.getByLabel('阶段结果').locator('h3')).toHaveCount(3)
   } finally {
     release()
     waitForReading = undefined

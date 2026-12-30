@@ -2,6 +2,30 @@
 
 [运行说明](../apps/lullomi-web/README.md) · [后端交接](./16-后端接口交接.md) · [第二版原型](./UI原型/第二版/README.md) · [142 张图与验收对照](./18-Web原型与验收对照.md) · [验收用例](./11-测试与验收.md) · [部署](../deploy/README.md)
 
+## 2026-12-30 拆书改版复审补充（SD-27、SD-05、SD-23）
+
+Web 第 4 批，W2-07，U07、U16～U18。手动暂停后，部分报告及刷新均延续按章先读的选章。当前代部分报告加载前后，目录保留「待核对」筛选和核对入口。历史报告仍按当版冻结状态和片数显示。
+
+两处问题均在本机 Chrome 复现并复测。Node 24.22.3 的 Web 类型检查、生产构建、48 项单测和 49 项 Chrome 拆书专项通过。暂停使用三章合成稿、隔离库、独立 API、Worker 和回环模拟模型联调。租约过期使用合成接口响应验证。未重跑后端测试套件、未测移动实机与全站回归。原站点和真实任务未变化，无需执行 SQL。详见[复审补充验证](../specs/changes/study-reading-workspace/spec.md#2026-12-30-复审补充验证)。
+
+## 2026-12-30 拆书改版审核修订（SD-27、SD-05、SD-23）
+
+Web 第 4 批，W2-07，U07、U16～U18。核对框分开列出存疑片段和其他会重发的片段。历史目录采用当版冻结覆盖，筛选后的目录不会因进度更新回到顶部，按章先读可延续至正式报告。另一标签继续任务时，当前页保留报告和未保存摘编，提供查看最新进度或报告的入口。
+
+Node 24.22.3 下 Web 类型快照、类型检查、生产构建及 48 项单测通过。隔离 API、Worker、回环模型和 Chrome 的 47 项拆书专项通过。双标签用例验证拒绝切换、保留摘编、保存笔记及切换新版。独立本机站点另以四章合成样书停在待核对状态供体验。本轮未改原站点、未操作真实任务、未测移动实机或全站浏览器回归。详见[修订与回退记录](../specs/changes/study-reading-workspace/spec.md)。
+
+## 2026-12-30 拆书详情与按章研读（SD-27、SD-05、SD-23）
+
+Web 第 4 批，W2-07，U07、U16～U18。[书名与导航](../apps/lullomi-web/src/features/library/Study.vue)、[任务条](../apps/lullomi-web/src/features/library/StudyRun.vue)、[目录](../apps/lullomi-web/src/features/library/StudyCatalog.vue)与[报告](../apps/lullomi-web/src/features/library/StudyReport.vue)接入实际任务。桌面并排查看，窄屏切换页签。点击「核对并继续」或待核对章可查看当前代次未决调用。旧版目录仍显示当时的缺口，报告读取较慢时也可核对。
+
+Node 24.22.3 下通过类型检查、构建和 48 项单测。Chrome 同源拆书专项 44 项通过，含[回环模型联调](../apps/lullomi-web/e2e/model.spec.ts)和[模拟导航](../apps/lullomi-web/e2e/navigation.spec.ts)。合成 LONG-1049 任务验证定位、筛选、按章先读与对读、旧版报告、笔记保护、二次确认和返回。另在 320～1680 px 共 11 档宽度检查溢出和核对入口。本机原生服务使用项目启动脚本切换，未操作真实拆书任务，未测移动实机或外部部署。无需执行 SQL。详见[交付记录和回退](../specs/changes/study-reading-workspace/spec.md)。
+
+## 2026-12-30 拆书失联核对与继续（SD-27、SD-05、SD-23）
+
+Web 第 4 批，W2-07，U07、U16～U18。[拆书进度](../apps/lullomi-web/src/features/library/StudyRun.vue)在「本次任务」提供[核对结果](../apps/lullomi-web/src/features/library/StudyRecovery.vue)。[Chrome 联调](../apps/lullomi-web/e2e/model.spec.ts)以三章合成稿让回环模型在第二章首次返回 503。刷新和关闭核对窗口均无重发。跳过时调用章序为 1、2、3，报告显示已跳过。明确接受可能重复计费后重新分析，章序为 1、2、2、3。两种选择均进入第二版报告。
+
+Node 24.22.3 下生成类型比对、类型检查、生产构建与 Vitest 48 项通过。同源 API、独立 Worker、隔离库和 Chrome 拆书专项共 41 项通过，包含模拟导航和 390 像素窄屏。未测移动实机、全站浏览器回归、真实服务商与生产部署。无需执行 SQL。见[命令、兼容性和回退](../specs/changes/study-uncertain-recovery/spec.md)。
+
 ## 2026-12-30 拆书连续调度与目录定位（SD-27、SD-32、SD-23）
 
 Web 第 4 批 U16～U18、G05。[模型联调](../apps/lullomi-web/e2e/model.spec.ts)在本机同源构建、隔离 PostgreSQL、独立 API 和常驻 Worker 下挂起第一章的模拟响应。双路运行时，第一章仍在运行，页面已显示完成 3 / 4，第二到第四章可以阅读。放行后生成报告，四章各请求一次。[模拟导航](../apps/lullomi-web/e2e/navigation.spec.ts)修正对原生 dialog 的定位后，在 100 和 1200 章目录末尾复现拆分后当前章消失。修复后拆分、合并均能看到选中章，包含跨越虚拟列表阈值。阶段结果按完成先后显示，末页新增分片时可以补齐当前页或继续下一页，返回前页顺序稳定。

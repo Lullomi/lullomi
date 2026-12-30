@@ -10911,6 +10911,87 @@
         ]
       }
     },
+    "/api/v1/studies/{study_id}/runs/{run_id}/reconcile": {
+      "post": {
+        "operationId": "study_reconcile",
+        "summary": "Reconcile",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-CSRFToken",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSnapshot"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StudyReconcile"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/studies/{study_id}/runs/{run_id}/report": {
       "get": {
         "operationId": "domains_studies_report",
@@ -10995,6 +11076,23 @@
               "default": 50,
               "title": "Limit",
               "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "chapter_key",
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chapter Key"
             },
             "required": false
           }
@@ -11436,6 +11534,23 @@
               "default": 20,
               "title": "Limit",
               "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "chapter_key",
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Chapter Key"
             },
             "required": false
           }
@@ -22887,6 +23002,46 @@
         "title": "RunPreview",
         "type": "object"
       },
+      "StudyReconcile": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_generation": {
+            "title": "Expected Generation",
+            "type": "integer"
+          },
+          "review_id": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Review Id",
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "skip",
+              "retry"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "confirmed_repeat_cost": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirmed Repeat Cost"
+          }
+        },
+        "required": [
+          "expected_generation",
+          "review_id",
+          "decision"
+        ],
+        "title": "StudyReconcile",
+        "type": "object"
+      },
       "Note": {
         "additionalProperties": false,
         "properties": {
@@ -32230,6 +32385,126 @@
           "preview_id"
         ]
       },
+      "StudyRecovery": {
+        "type": "object",
+        "properties": {
+          "review_id": {
+            "type": "string"
+          },
+          "can_skip": {
+            "type": "boolean"
+          },
+          "service_host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "chapter_key": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "part_no": {
+                  "type": "integer"
+                },
+                "call": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "call_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "model_name": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "call_id",
+                    "model_name",
+                    "created_at",
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "chapter_key",
+                "part_no",
+                "call"
+              ]
+            }
+          },
+          "repeat_parts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "chapter_key": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "part_no": {
+                  "type": "integer"
+                },
+                "call": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "call_id": {
+                      "type": "string",
+                      "format": "uuid"
+                    },
+                    "model_name": {
+                      "type": "string"
+                    },
+                    "created_at": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "call_id",
+                    "model_name",
+                    "created_at",
+                    "status"
+                  ]
+                }
+              },
+              "required": [
+                "chapter_key",
+                "part_no",
+                "call"
+              ]
+            }
+          }
+        },
+        "required": [
+          "review_id",
+          "can_skip",
+          "service_host",
+          "parts",
+          "repeat_parts"
+        ]
+      },
       "StudyProgress": {
         "type": "object",
         "properties": {
@@ -32285,6 +32560,9 @@
               "null"
             ],
             "format": "uuid"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/StudyRecovery"
           },
           "received_characters": {
             "type": "integer"

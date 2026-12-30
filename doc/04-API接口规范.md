@@ -390,6 +390,7 @@ SSE 事件按任务单调编号。事件类型包括 queued、started、node_sta
 | PUT S/manifest、POST S/preview | 修订目录传 chapters，If-Match 使用双引号包围的 version_id。预览由服务端绑定当前版本，提交 scope、chapter_ids、dimensions、可选 template_version_id 和 model_profile_id。返回 preview_id、keys、dims、templates、模型、地址与分片策略。source_characters 为所选原文的 Unicode 码点总数，不估算 Token 或费用 |
 | POST S/runs、GET R、GET R/events | 提交已确认的 preview_id，复核资料、连接、授权和模型执行版本。版本失配返回 409 invalid_preview，不创建任务或分析记录。成功返回 202、task_id、run_id。GET R 的 chapters 按原分析版本和章序给出已选章的 chapter_key、ordinal、title，不附全文。状态和事件包含已选、完成、失败与缺口，支持断线续接 |
 | POST R/pause、R/resume、R/cancel、R/retry、R/actions | 专用入口传 expected_generation，通用 actions 另传 action。手动重试复用已完成分片，只继续未完成部分。不明调用禁止直接重发，改变范围需新预览 |
+| POST R/reconcile | 仅处理本次拆书结果不明或暂停后失联的调用。传 expected_generation、review_id、decision 和 Idempotency-Key 请求头。作者核对后选择 skip 或 retry，成功返回 200 与新一代 TaskSnapshot |
 | GET R/progress | 按当前任务的 study_part_completed 事件序号分页，含重试复用的已完成分片。cursor 为从 0 开始的完成条数偏移，limit 为 1～100。返回 generation、items、next_cursor。引用未命中返回 unsupported，位置为空，阶段结果不生成正式证据 ID |
 | GET R/report、GET R/evidence/{evidence_id}、POST R/exports | 报告及 Markdown 导出可指定查询参数 generation，默认最新。返回 coverage、completed_parts、partial、gaps、statistics、findings。缺原件可读历史报告，原文对读不可用。无对应报告返回 404，导出需幂等键 |
 | POST R/notes | 传 finding_id、title、body 和可选 tags。返回 asset_id，初始无作品授权 |
@@ -399,6 +400,8 @@ SSE 事件按任务单调编号。事件类型包括 queued、started、node_sta
 POST S/preview 可传 `parallelism`，接受 1、2、3、5，默认 1。返回值为请求数、站点 worker_limit 和部署上限的最小值。签名绑定预览时实际上限和选中章节校验摘要，提交时重新校验版本、模型、权限、模板和限制。上限变化导致校验失败时重新预览。Worker 领取后只可降低已确认的并发数。旧的单路预览仍可在原有效期内提交。
 
 多路运行时，只要有一路收尾，就可以从待处理队列补派下一片，无须等待其他在途分片。进度按实际完成顺序发布，报告保持原有章序规则。GET R/progress 只在末尾追加新完成项。next_cursor 为空表示读取时已到末页。新分片完成后，未读满一页可重读当前页，已读满可从已读条数继续。代次变化时从首页重新读取。
+
+GET R/progress 与 GET R/report 都可传查询参数 `chapter_key`（UUID）。只允许本人、本书、该运行对应目录版本的已选章，找不到返回 404。阶段阅读先按完成事件所属章节筛选，再按完成顺序分页。报告先限定含该章证据的结论，再计算维度条数、情节索引和分页。跨章结论保留全部关联证据，缺少证据的结论仅在未筛章时展示。summary、coverage、completed_parts、partial、gaps 和 statistics 均沿用所读报告全范围。章节筛选不影响导出，不产生模型请求、用量或任务事件。
 
 GET R/report 默认返回完整结果。传 `overview=true` 时仅取各维度首条，附 dimension_counts 和有情节结论时的 story_chapters。后者按情节结论顺序列出首个证据章键，缺证据为 null。传 `dimension` 读取该维度的结论，cursor 从 0 开始，limit 默认 50，允许 1～100，仍附 dimension_counts。维度须属于当次运行，不能同时要求总览。伏笔与回收按证据数降序，其余按原顺序。各页沿用同一 generation 的覆盖范围、缺口和统计。
 
@@ -412,7 +415,17 @@ POST S/preview 返回 `part_count`（所有分片数）、`estimated_calls`（�
 
 每个非空分片在连接就绪、发送 HTTP 请求头前再次核验任务状态、代次、租约、来源版本和外发授权。暂停、取消、撤权、租约失效或其他分片已触发停止时，拦下尚未发送的请求。确定未发送的登记记录不产生 `usage` 事件，不计入个人及任务分组的 `calls` 和 `unknown_amounts`，也不阻塞后续恢复。已发送的请求即使被模型服务拒绝或响应中断也保留计量记录。
 
-GET R 的 `awaiting_response` 仅在已暂停且当前代次仍有有效租约内的在途调用时为 true。暂停后允许该请求收尾并计量，不再发布接收量、写入分析结果或派发下一片。页面每两秒重读进度，等调用结束后按 `allowed_actions` 显示可用操作。同一代暂停轮询保留尚未读完的历史列表和部分报告，切换任务或恢复到新一代后丢弃迟到响应。继续会重新发送中断的非空片段，可能再次计费。结果不明时不能继续，返回 409 uncertain。
+GET R 的 `awaiting_response` 在暂停或结果不明且当前代次仍有有效租约内的在途调用时为 true。暂停后允许该请求收尾并计量，不再发布接收量、写入分析结果或派发下一片。页面每两秒重读进度，等调用结束后按 `allowed_actions` 显示可用操作。同一代暂停轮询保留尚未读完的历史列表和部分报告，切换任务或恢复到新一代后丢弃迟到响应。继续会重新发送中断的非空片段，可能再次计费。暂停后有未决调用时，普通 resume 被拒绝并返回 409 uncertain。任务处于 uncertain 时普通 resume 和 retry 均返回 409 invalid_transition。
+
+当 allowed_actions 包含 reconcile 时，GET R 同时返回 recovery。parts 列出待核对片段，按 chapter_key 和 part_no 对照本次目录。call 提供站内 call_id、model_name、登记时间 created_at 和调用状态 status。租约过期的 running 不能证明服务方仍在处理。无对应未决调用时 call 为 null。service_host 仅含当次服务地址的主机名，可能为空。本站不查询供应商账单，也不通过核对补写模型结果。无在途调用且没有中断分片的租约过期任务可返回空 parts。
+
+recovery.repeat_parts 使用相同结构，列出 parts 之外仍未完成、已有外发登记且会随任务重发的片段。记录可来自过去的代次，包含已返回空结果的调用，排除明确未发送的停用记录。两份清单都不含已完成或已跳过片段。
+
+POST R/reconcile 要求当前作者、有效原书、原模型授权、有效提示词快照和原代次。review_id 绑定本次任务、代次、状态及两份清单。在途未结束、清单变化或不允许跳过时返回 409 study_review_changed。任务状态或代次不符返回 409 invalid_transition，撤权或换版按原任务校验拒绝，跨账号返回 404，队列满返回 429 author_queue_limit。同键同参重放原回执，异参返回 409 idempotency_conflict。
+
+- skip 仅在 can_skip 为 true 时可用。跳过全部列出的片段，分片状态记为 cancelled，作为报告缺口保留。后续恢复和重试不会派发它们。无可保留或可继续处理的其他片段时不可跳过。
+- retry 重新分析 parts 所列片段。两种操作均按原范围继续其他未完成片段，并复用已完成片段。若 repeat_parts 非空，或选择 retry 且 parts 非空，必须传 confirmed_repeat_cost 为 true，缺失或为 false 返回 422 study_repeat_cost_unconfirmed。旧调用状态和用量独立保留，未经确认的结果不会写入报告。
+- 成功时在同一事务中追加旧代次的 study_reconciled 事件（decision、片段数 parts），代次加一并登记 queued 事件和派发项。先前报告不变。后续失联需重新核对。
 
 GET R 增加整数 `received_characters`，表示当前代次正在处理的分片最近一次上报的模型输出字符数。等待首字、切换分片、排队或已停止时为 0。计数用于反馈，不能代替已完成片数、Token 用量或覆盖范围。GET R 在同一条数据库查询中读取任务状态、排队原因与有效事件最大序号 `last_seq`，没有事件时返回 0。GET R/events 仍按会话、参考书、运行记录校验归属，以该序号作为 Last-Event-ID 续读后续事件。拆书订阅不返回原始 delta。新增事件如下。
 
@@ -423,7 +436,7 @@ GET R 增加整数 `received_characters`，表示当前代次正在处理的分�
 | study_part_receiving | chapter_key、part_no、characters | 只统计与当前代次、章键和运行中片号一致的接收量。首个非空增量立即上报，此后每两秒至多一次 |
 | study_part_failed | chapter_key、part_no、reason | 非空正文返回空数组时标记 study_no_findings，保留缺口并继续处理后面的选中分片 |
 
-空数组缺口在本轮结束时使任务进入 failed，queue_reason 为 study_no_findings。有已完成分片时可读部分报告。非数组、越界维度或缺少有效结论时立即停止，原因为 invalid_study_response。模型请求工具、Anthropic 返回 server_tool_use 或 Responses 返回 web_search_call 时以 tool_not_allowed 停止，不发布分析结果或追加调用。JSON 与 SSE 均校验，已知用量保留。中途失联、响应超时等导致外发结果不明时，运行中的任务进入 uncertain，已暂停的任务保持暂停且只可取消。刷新、重连只读取状态，不重复提交。
+空数组缺口在本轮结束时使任务进入 failed，queue_reason 为 study_no_findings。有已完成分片时可读部分报告。非数组、越界维度或缺少有效结论时立即停止，原因为 invalid_study_response。模型请求工具、Anthropic 返回 server_tool_use 或 Responses 返回 web_search_call 时以 tool_not_allowed 停止，不发布分析结果或追加调用。JSON 与 SSE 均校验，已知用量保留。中途失联、响应超时等导致外发结果不明时，运行中的任务进入 uncertain，已暂停的任务保持暂停。未决请求可在收尾后核对，也可直接取消。刷新、重连只读取状态，不重复提交。
 
 GET R/report 的每条结论含等长的 evidence_ids 与 evidence_chapters，按当次目录章序及引文位置排列，一一对应证据 ID 和章节键。无可核实证据时两者均为空数组。按 GET R 的 chapters 对照标题和原序号。原件可用时才请求 GET R/evidence/{evidence_id} 核对引文。历史报告只读，不从后续代次补配对。
 

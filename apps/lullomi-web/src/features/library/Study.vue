@@ -7,7 +7,7 @@ import {
   useRouter,
   type RouteLocationNormalized,
 } from 'vue-router'
-import { Lock, FileUp, ArrowRight, Trash2, Plus, History, BookOpen } from '@lucide/vue'
+import { ArrowLeft, Lock, FileUp, ArrowRight, Trash2, Plus, History, BookOpen } from '@lucide/vue'
 import {
   api,
   list,
@@ -59,6 +59,7 @@ const encoding = ref('utf-8'),
   editing = ref('')
 const view = ref<'setup' | 'history' | 'reading'>('setup'),
   runId = ref('')
+const returnRun = ref('')
 let historyRequest: Promise<S['StudyRunInfo'][]> | undefined
 const lanes = ref(1)
 const percent = ref<number>()
@@ -175,6 +176,7 @@ function changed() {
 }
 function navigate(next: typeof view.value, rid = '') {
   historyRequest = undefined
+  if (current.value && next !== 'reading') returnRun.value = current.value.id
   view.value = next
   runId.value = rid
   error.value = ''
@@ -375,31 +377,52 @@ function remove() {
 }
 </script>
 <template>
-  <main class="page stack">
-    <header class="row between wrap">
-      <div class="row wrap">
-        <RouterLink v-if="id" to="/study">返回拆书列表</RouterLink>
-        <small v-if="detail">/　{{ detail.title }}</small>
+  <main class="page stack" :class="{ study: detail }">
+    <header v-if="detail" class="landscape bookhead row between wrap">
+      <div class="book-title">
+        <div class="row">
+          <RouterLink to="/study" aria-label="返回拆书列表" title="返回拆书列表"
+            ><ArrowLeft
+          /></RouterLink>
+          <h1>{{ detail.title }}</h1>
+        </div>
+        <p v-if="current">
+          原书第 {{ current.source_version }} 版 ·
+          {{ current.scope === 'all' ? '全书' : '手动选章' }} {{ current.selected_count }} 章 ·
+          {{ Object.keys(current.dimensions).length }} 个维度
+        </p>
+        <p v-else>当前目录共 {{ detail.chapters.length }} 章</p>
       </div>
-      <div class="row wrap">
-        <small class="row" v-if="!detail"><Lock />仅自己可见</small>
-        <template v-else>
-          <button v-if="runs.length && view !== 'history'" @click="history" :disabled="busy">
-            <History />历次报告
-          </button>
-          <button v-if="view !== 'reading'" class="danger" @click="remove" :disabled="busy">
-            <Trash2 />删除拆书
-          </button>
-          <button
-            v-if="view !== 'setup' && detail.source_available"
-            class="primary"
-            @click="begin"
-            :disabled="busy"
-          >
-            <Plus />新建分析
-          </button>
-        </template>
+      <div class="row wrap book-actions">
+        <button
+          v-if="!current && returnRun && runs.some((r) => r.id === returnRun)"
+          class="outline"
+          :disabled="busy"
+          @click="openRun(returnRun)"
+        >
+          <ArrowLeft />返回本次
+        </button>
+        <button
+          v-if="runs.length && view !== 'history'"
+          class="outline"
+          @click="history"
+          :disabled="busy"
+        >
+          <History />历次报告
+        </button>
+        <button
+          v-if="view !== 'setup' && detail.source_available"
+          class="outline"
+          @click="begin"
+          :disabled="busy"
+        >
+          <Plus />新建分析
+        </button>
       </div>
+    </header>
+    <header v-else class="row between wrap">
+      <RouterLink v-if="id" to="/study">返回拆书列表</RouterLink>
+      <small class="row right"><Lock />仅自己可见</small>
     </header>
     <p v-if="error && !preview" class="error" role="alert">{{ error }}</p>
     <p v-if="info" role="status">{{ info }}</p>
@@ -509,14 +532,14 @@ function remove() {
           @updated="runs = $event"
       /></template>
       <template v-else>
-        <header class="row study-heading">
-          <Cover :title="detail.title" />
-          <div>
-            <small>{{ detail.title }} · 当前目录共 {{ detail.chapters.length }} 章</small>
-            <h1>{{ view === 'history' ? '历次报告' : '确认分析范围' }}</h1>
-          </div>
+        <header class="row between wrap">
+          <h2>{{ view === 'history' ? '历次报告' : '确认分析范围' }}</h2>
+          <button class="danger" @click="remove" :disabled="busy"><Trash2 />删除拆书</button>
         </header>
         <p class="panel" v-if="!detail.source_available">当前副本没有原文，仅可回看已有报告。</p>
+        <p v-else-if="view === 'setup' && runs.length">
+          新建分析会保留已有任务和报告。预览时不向模型发送正文。
+        </p>
         <StudyHistory
           v-if="view === 'history'"
           :runs="runs"
@@ -740,16 +763,71 @@ progress {
 }
 </style>
 <style scoped>
-.study-heading .cover {
-  width: 61px;
+.study {
+  gap: 14px;
+}
+.bookhead {
+  padding: 18px 26px;
+  border-radius: 22px;
+  background: #e8e5d3;
+}
+.bookhead::before {
+  width: 88%;
+  background-position: 50% 57%;
+}
+.book-title {
+  min-width: 0;
+  max-width: 100%;
+}
+.book-title .row {
+  gap: 6px;
+}
+.book-title a {
+  width: 30px;
+  height: 36px;
+  margin-left: -6px;
   flex: none;
 }
-.study-heading {
-  gap: 19px;
+.book-title a:hover {
+  background: #fafaf299;
+  border-radius: 50%;
 }
-.study-heading small {
-  display: block;
-  margin-bottom: 5px;
+.book-title h1 {
+  font-size: 30px;
+  margin: 4px 0;
+}
+.book-title p {
+  max-width: none;
+  font-size: 13px;
+}
+.book-actions {
+  gap: 8px;
+}
+.book-actions button {
+  background: var(--paper);
+  border: 0;
+}
+@media (max-width: 820px) {
+  .study {
+    gap: 10px;
+  }
+  .bookhead {
+    padding: 10px 14px;
+    gap: 8px;
+  }
+  .bookhead::before {
+    opacity: 0.64;
+    mask-image: linear-gradient(90deg, transparent, #0002 38%, #000);
+  }
+  .book-title h1 {
+    font-size: 25px;
+    margin: 0;
+  }
+  .book-actions button {
+    padding: 6px 12px;
+    min-height: 34px;
+    font-size: 13px;
+  }
 }
 .scope,
 .send {
@@ -808,9 +886,6 @@ progress {
   }
   .dimensions label {
     gap: 7px;
-  }
-  .study-heading h1 {
-    font-size: 25px;
   }
 }
 </style>

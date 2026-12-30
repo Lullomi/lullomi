@@ -180,6 +180,11 @@ def model_access(b, pk):
     return c, p, access
 
 
+def study_recovery_access(access):
+    # 旧 Worker 会重跑所有未完成片段。绑定恢复规则，使它在领取时拒绝新版续跑。
+    return digest(["study-recovery-v1", access])
+
+
 def authorization(uid, pid, refs, *, lock_models=False):
     keys = {refs["model_profile_id"], *refs.get("candidate_profile_ids", [])}
     if refs.get("fallback_profile_id"):
@@ -193,7 +198,8 @@ def authorization(uid, pid, refs, *, lock_models=False):
     targets = (
         locked_profiles(uid, keys) if lock_models else (profile(uid, pk) for pk in sorted(keys))
     )
-    return _authorization(uid, pid, refs, targets)
+    access = _authorization(uid, pid, refs, targets)
+    return study_recovery_access(access) if refs.get("study_recovery") else access
 
 
 def _authorization(uid, pid, refs, targets):

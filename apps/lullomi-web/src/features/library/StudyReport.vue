@@ -5,6 +5,14 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowUpRight,
+  ArrowLeft,
+  Feather,
+  Mountain,
+  Users,
+  PenLine,
+  ChartLine,
+  Link2,
+  BookMarked,
   BookOpen,
   ChevronLeft,
   ChevronRight,
@@ -14,14 +22,22 @@ import {
 } from '@lucide/vue'
 import { api, download, taskLabels, message, useAction, type S } from '../../shared/http'
 import StudyWindow from './StudyWindow.vue'
-import Cover from '../../shared/Cover.vue'
 import { labels, noteTags, quoteParts, orderedDimensions, storySequence } from './study'
+const icons = new Map([
+  ['文风', Feather],
+  ['世界观', Mountain],
+  ['人物关系', Users],
+  ['写作手法', PenLine],
+  ['情节结构', ChartLine],
+  ['伏笔与回收', Link2],
+])
 const props = defineProps<{
   path: string
   detail: S['StudyDetail']
   entry: S['StudyRunInfo']
   chapters: S['StudyProgress']['chapters']
   report: S['StudyResults']
+  chapter: string
   busy: boolean
 }>()
 const route = useRoute(),
@@ -30,30 +46,6 @@ const emit = defineEmits<{ previous: [generation: number] }>()
 const { run, error, busy: saving } = useAction()
 const dimension = ref(''),
   positions = ref(new Map<string, number>())
-watch(
-  () => props.entry.id,
-  () => {
-    dimension.value = ''
-    positions.value = new Map()
-    offsets.value = new Map()
-    related.value = undefined
-    quote.value = undefined
-    reading.value = false
-    readError.value = ''
-    method.value = ''
-    thought.value = ''
-    tags.value = ''
-    title.value = ''
-    saved.value = ''
-    proposed.value = false
-    const name = String(route.query.dimension || '')
-    if (name && groups.value.has(name)) {
-      dimension.value = name
-      positions.value.set(name, Math.max(0, Number(route.query.position || 0)))
-    }
-  },
-  { flush: 'post' },
-)
 const groups = computed(() => {
   const map = new Map<string, S['StudyObservation'][]>(
     orderedDimensions(props.entry.dimensions).map((name) => [name, []]),
@@ -64,6 +56,9 @@ const groups = computed(() => {
   return map
 })
 const sections = computed(() => Array.from(groups.value, ([name, items]) => ({ name, items })))
+const sectionIndex = computed(() =>
+  sections.value.findIndex((section) => section.name === dimension.value),
+)
 const pageSize = 50
 const page = shallowRef<{ key: string; rows: S['StudyObservation'][] }>()
 const pageError = ref('')
@@ -84,6 +79,7 @@ const pageKey = computed(() =>
   paged.value && dimension.value && total.value > 1
     ? new URLSearchParams({
         generation: String(props.report.generation),
+        ...(props.chapter ? { chapter_key: props.chapter } : {}),
         dimension: dimension.value,
         cursor: String(start.value),
         limit: String(pageSize),
@@ -121,7 +117,7 @@ const rows = computed(() =>
 )
 const current = computed(() => rows.value[index.value - start.value])
 const sequence = computed(() => {
-  if (dimension.value !== '情节结构' || props.chapters.length < 2) return []
+  if (props.chapter || dimension.value !== '情节结构' || props.chapters.length < 2) return []
   const chapters = props.report.story_chapters
   if (!chapters) return storySequence(props.chapters, rows.value)
   return storySequence(
@@ -141,7 +137,9 @@ const paired = computed(
 )
 const offsets = ref(new Map<string, number>())
 const evidence = computed({
-  get: () => offsets.value.get(current.value?.id) ?? 0,
+  get: () =>
+    offsets.value.get(current.value?.id) ??
+    Math.max(0, current.value?.evidence_chapters.indexOf(props.chapter) ?? 0),
   set: (n: number) => offsets.value.set(current.value.id, n),
 })
 const related = shallowRef<S['StudyQuote']>()
@@ -174,6 +172,7 @@ const scopeLabel = computed(() => {
     ? '仅分析选中的 ' + numbers.length + ' 章'
     : '仅分析第 ' + numbers.join('、') + ' 章'
 })
+const editing = ref(false)
 const title = ref(''),
   method = ref(''),
   thought = ref(''),
@@ -262,7 +261,7 @@ const restoreDraft = useLockedDraft(
   { title, method, thought, tags },
 )
 watch(current, (item) => {
-  if (item) restoreDraft()
+  if (item && restoreDraft()) editing.value = true
 })
 function allowLeave() {
   return !saving.value && (!dirty.value || confirm('切换后将清空未保存的摘编，继续吗？'))
@@ -280,7 +279,7 @@ onMounted(() => {
     dimension.value = name
     positions.value.set(name, Math.max(0, Number(route.query.position || 0)))
   }
-  restoreDraft()
+  if (restoreDraft()) editing.value = true
 })
 onBeforeUnmount(() => window.removeEventListener('beforeunload', beforeUnload))
 onBeforeRouteLeave(allowLeave)
@@ -289,26 +288,25 @@ onBeforeRouteUpdate((to, from) => {
     to.path === from.path && to.query.run === from.query.run && to.query.task === from.query.task
   return internalReportState || allowLeave()
 })
-defineExpose({ allowLeave })
+defineExpose({ allowLeave, dimension })
 function changeVersion(event: Event) {
   const el = event.target as HTMLSelectElement
   const value = Number(el.value)
   el.value = String(props.report.generation)
   if (allowLeave()) emit('previous', value)
-  else return
-  void router.replace({ query: { ...route.query, generation: String(value) } })
 }
 function select(name: string, position?: number) {
   if (saving.value || props.busy) return
   if (dimension.value === name && (position === undefined || position === index.value)) return
   if (!allowLeave()) return
+  editing.value = false
   dimension.value = name
   if (position !== undefined) positions.value.set(name, position)
   void router.replace({
     query: {
       ...route.query,
-      dimension: name,
-      position: String(position ?? positions.value.get(name) ?? 0),
+      dimension: name || undefined,
+      position: name ? String(position ?? positions.value.get(name) ?? 0) : undefined,
     },
   })
   error.value = ''
@@ -362,9 +360,10 @@ function propose() {
 }
 </script>
 <template>
-  <header class="row between wrap">
-    <h2>{{ report.partial ? '部分报告' : '拆书报告' }}</h2>
-    <div class="row wrap">
+  <header class="row between wrap report-head" :class="{ overview: !dimension }">
+    <button v-if="dimension" class="back" @click="select('')"><ArrowLeft />报告总览</button>
+    <h2 v-else>{{ report.partial ? '部分报告' : '拆书报告' }}</h2>
+    <div class="row wrap report-tools">
       <select
         v-if="entry.report_generations.length > 1"
         aria-label="报告版本"
@@ -376,40 +375,31 @@ function propose() {
           第 {{ g }} 版报告
         </option></select
       ><button class="outline" :disabled="busy || saving" @click="exportReport">
-        <Download />导出报告
+        <Download />{{ chapter ? '导出整版报告' : '导出报告' }}
       </button>
     </div>
-  </header>
-  <section v-if="!dimension" class="landscape row reportTitle">
-    <Cover :title="detail.title" />
-    <div class="stack">
-      <small
-        >{{ entry.scope === 'all' ? '全书分析' : '选章分析' }} · 原书第
-        {{ entry.source_version }} 版 · 报告第 {{ report.generation }} 版</small
-      >
-      <h1>{{ detail.title }}</h1>
-      <p>{{ report.summary }}</p>
+    <div v-if="!dimension" class="row wrap coverage">
+      <p>{{ chapter ? '仅显示有本章原文依据的结论。' : report.summary }}</p>
+      <details v-if="report.gaps.length && !chapter" :open="report.gaps.length <= 3">
+        <summary>未覆盖 {{ report.gaps.length }} 个片段</summary>
+        <StudyWindow :rows="report.gaps" :height="40" v-slot="{ row: gap }">
+          <p :title="names.get(gap.chapter_key)">
+            {{ names.get(gap.chapter_key) }} · 第 {{ gap.part_no }} 片 ·
+            {{ gap.status === 'cancelled' ? '已跳过' : taskLabels[gap.status] || '待核实' }}
+          </p>
+        </StudyWindow>
+      </details>
     </div>
-  </section>
-  <p class="panel" v-if="entry.scope === 'selected'">
+  </header>
+  <p v-if="dimension && entry.scope === 'selected'" class="scope-note">
     {{ scopeLabel }}，未选章节没有发送。结论仅适用于本次范围。
   </p>
   <p v-if="entry.version_id !== detail.version_id" class="panel">
     本报告来自旧目录，章节与引文沿用分析时的版本。
   </p>
   <p v-if="!entry.source_available" class="panel">此副本没有原件，仅可查看报告。</p>
-  <details v-if="report.gaps.length" class="panel" open>
-    <summary>未覆盖 {{ report.gaps.length }} 个片段</summary>
-    <StudyWindow :rows="report.gaps" :height="40" v-slot="{ row: gap }"
-      ><p>
-        {{ names.get(gap.chapter_key) }} · 第 {{ gap.part_no }} 片 ·
-        {{ taskLabels[gap.status] || '待核实' }}
-      </p></StudyWindow
-    >
-  </details>
-  <div class="tabs" ref="tabs" aria-label="分析维度">
-    <button :class="{ active: !dimension }" @click="select('')">报告总览</button
-    ><button
+  <nav v-if="dimension" class="tabs" ref="tabs" aria-label="分析维度">
+    <button
       v-for="section in sections"
       :key="section.name"
       :class="{ active: dimension === section.name }"
@@ -418,39 +408,34 @@ function propose() {
     >
       {{ section.name }}
     </button>
+  </nav>
+  <div v-if="!dimension" class="grid reports">
+    <article v-for="section in sections" :key="section.name">
+      <button class="open" :aria-label="'查看' + section.name" @click="select(section.name)">
+        <span class="row"
+          ><component :is="icons.get(section.name) ?? BookMarked" />{{ section.name }}
+          <small v-if="section.items[0]"
+            >共 {{ report.dimension_counts?.[section.name] ?? section.items.length }} 条</small
+          >
+          <ArrowUpRight
+            v-if="!section.items[0]?.evidence_ids.length || !entry.source_available"
+            class="right"
+          />
+        </span>
+        <strong v-if="section.items[0]">{{ section.items[0].claim }}</strong>
+        <span v-else class="muted">{{ chapter ? '本章暂无相关结论' : '所选范围内暂无发现' }}</span>
+      </button>
+      <button
+        v-if="section.items[0]?.evidence_ids.length && entry.source_available"
+        class="cite"
+        :aria-label="section.name + '原文对读 1'"
+        :title="'对读' + section.name + '的首条原文'"
+        @click="select(section.name, 0)"
+      >
+        <BookOpen />
+      </button>
+    </article>
   </div>
-  <template v-if="!dimension">
-    <div class="grid reports">
-      <article v-for="(section, i) in sections" :key="section.name" class="card stack">
-        <button
-          class="row between"
-          :aria-label="'查看' + section.name"
-          @click="select(section.name)"
-        >
-          <span
-            ><i>{{ String(i + 1).padStart(2, '0') }}</i
-            >{{ section.name }}</span
-          ><ArrowUpRight />
-        </button>
-        <template v-if="section.items[0]"
-          ><h3>{{ section.items[0].claim }}</h3>
-          <p v-if="section.items[0].exercise">{{ section.items[0].exercise }}</p>
-          <div class="row between wrap">
-            <small
-              >{{ labels[section.items[0].kind] }} · 共
-              {{ report.dimension_counts?.[section.name] ?? section.items.length }} 条</small
-            ><button
-              v-if="section.items[0].evidence_ids.length && entry.source_available"
-              @click="select(section.name, 0)"
-            >
-              原文对读 1
-            </button>
-          </div></template
-        >
-        <p v-else>所选范围内暂无发现。</p>
-      </article>
-    </div>
-  </template>
   <p v-else-if="pageError" class="error" role="alert">
     {{ pageError }} <button @click="retry++">重新读取</button>
   </p>
@@ -503,7 +488,7 @@ function propose() {
           </button>
         </nav>
       </section>
-      <section class="card stack source">
+      <section class="card stack source" aria-label="原文对读">
         <header class="row between wrap">
           <strong class="row"><BookOpen />原文对读</strong
           ><small v-if="quote"
@@ -543,9 +528,28 @@ function propose() {
         </aside>
       </section>
     </div>
+    <nav class="row wrap" aria-label="切换分析维度">
+      <button :disabled="sectionIndex <= 0" @click="select(sections[sectionIndex - 1].name)">
+        <ChevronLeft />上一维度
+      </button>
+      <button
+        :disabled="sectionIndex >= sections.length - 1"
+        @click="select(sections[sectionIndex + 1].name)"
+      >
+        下一维度<ChevronRight />
+      </button>
+      <button
+        v-if="current.evidence_ids.length && entry.source_available && passage"
+        class="primary right note-toggle"
+        :aria-expanded="editing"
+        @click="editing = !editing"
+      >
+        <NotebookPen />{{ editing ? '收起笔记' : '摘成笔记' }}
+      </button>
+    </nav>
     <section
       class="card stack notes"
-      v-if="current.evidence_ids.length && entry.source_available && passage"
+      v-if="editing && current.evidence_ids.length && entry.source_available && passage"
     >
       <header class="row between wrap">
         <h2 class="row"><NotebookPen />摘成笔记</h2>
@@ -594,11 +598,14 @@ function propose() {
   </template>
   <p v-else>所选范围内暂无发现。</p>
   <p v-if="error" role="alert" class="error">{{ error }}</p>
-  <footer class="row between wrap">
+  <footer v-if="!chapter && !dimension" class="row between wrap">
     <details>
       <summary>
         分析范围 · {{ entry.scope === 'all' ? '全书' : '选章' }} {{ selected.length }} 章
       </summary>
+      <p v-if="entry.scope === 'selected'">
+        {{ scopeLabel }}，未选章节没有发送。结论仅适用于本次范围。
+      </p>
       <StudyWindow :rows="selected" :height="40" v-slot="{ row: ch }">
         <p :title="ch.name">{{ ch.name }} · {{ ch.done ? '已覆盖' : '有缺口' }}</p>
       </StudyWindow>
@@ -621,59 +628,107 @@ fieldset {
 select {
   width: auto;
 }
-.reportTitle {
-  padding: 26px 42px;
-  gap: 28px;
-}
-.reportTitle .cover {
-  width: 104px;
-  flex: none;
-}
-.reportTitle .stack {
+.report-head {
   gap: 8px;
-  max-width: 54%;
 }
-.reportTitle p,
-.reportTitle small {
-  color: var(--ink);
+.report-head .row {
+  gap: 8px;
+}
+.report-head select,
+.report-head .outline {
+  font-size: 13px;
+  padding: 6px 13px;
+  min-height: 36px;
+}
+.scope-note,
+.coverage {
+  font-size: 13px;
+}
+.report-head .coverage {
+  gap: 4px 14px;
+  flex-basis: 100%;
+  min-width: 0;
+}
+.coverage details {
+  max-width: 100%;
+}
+.coverage details[open] {
+  flex-basis: 100%;
+}
+.coverage summary {
+  color: #994518;
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .reports {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
 }
 .reports article {
-  min-height: 190px;
-  border: none;
-  background: #f8f7ee;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  background: #e2ece5;
+  border-radius: 16px;
 }
-.reports article:nth-child(4n + 1) {
-  background: #dfe6d5;
+.reports article:nth-child(3n + 2) {
+  background: #f3e7d4;
 }
-.reports article:nth-child(4n + 3) {
-  background: #ebdfc8;
+.reports article:nth-child(3n + 3) {
+  background: #eeede3;
 }
-.reports article > div {
-  margin-top: auto;
+.reports article:nth-child(3n + 2) .open .row {
+  color: #994518;
 }
-.reports article button:first-child {
-  font-weight: 600;
+.reports article:hover {
+  box-shadow: inset 0 0 0 1px #28594755;
+}
+.reports .open {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  text-align: left;
+  padding: 14px 16px;
   overflow-wrap: anywhere;
+  font-size: 13px;
+  min-height: 84px;
 }
-.reports i {
-  color: #ac5736;
-  font: italic 18px var(--serif);
-  margin-right: 14px;
+.reports .open:has(+ .cite) .row {
+  padding-right: 24px;
 }
-.reports h3,
-.reports p {
+.reports .open small {
+  font-size: 11px;
+}
+.reports .row {
+  gap: 5px;
+}
+.reports svg {
+  width: 15px;
+}
+.reports .cite {
+  position: absolute;
+  right: 6px;
+  top: 5px;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+.reports .cite:hover {
+  background: #fff9;
+}
+.reports strong {
   display: -webkit-box;
-  -webkit-line-clamp: 3;
+  -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  font: 700 17px/1.45 var(--serif);
 }
 .reading > .card {
-  padding: 32px;
-  min-height: 310px;
-  gap: 24px;
+  padding: clamp(18px, 2vw, 30px);
+  min-height: 265px;
+  gap: 18px;
 }
 .reading h2 {
   font-size: 25px;
@@ -754,31 +809,51 @@ footer {
 footer details {
   max-width: 100%;
 }
-@media (max-width: 950px) {
+@media (max-width: 820px) {
+  .overview h2 {
+    display: none;
+  }
+  .overview .report-tools {
+    order: 1;
+    margin-left: auto;
+  }
+  .overview .coverage {
+    flex: 1 1 175px;
+  }
+  .overview:has(details[open]) .coverage {
+    flex-basis: 100%;
+  }
+}
+@media (max-width: 660px), (min-width: 821px) and (max-width: 1000px) {
   .reports {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .reports .open {
+    padding: 12px 10px;
+    font-size: 12px;
+    min-height: 78px;
+  }
+  .reports .open small {
+    display: none;
+  }
+  .reports .cite {
+    right: 2px;
+    top: 4px;
   }
 }
 @media (max-width: 660px) {
-  .reports {
-    grid-template-columns: minmax(0, 1fr);
+  .note-toggle {
+    padding-inline: 12px;
   }
-  .reports article {
-    min-height: 0;
-    gap: 10px;
+  .reports strong {
+    font-size: 15px;
   }
-  .reportTitle {
-    padding: 20px;
-    gap: 16px;
+  .report-head h2 {
+    font-size: 18px;
   }
-  .reportTitle .cover {
-    width: 64px;
-  }
-  .reportTitle .stack {
-    max-width: 72%;
-  }
-  .reportTitle:before {
-    opacity: 0.35;
+  .report-head select,
+  .report-head .outline {
+    padding-inline: 10px;
   }
   .reading > .card {
     padding: 20px;
