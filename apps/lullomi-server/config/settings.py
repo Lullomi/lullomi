@@ -20,6 +20,7 @@ def auth_limit(name: str, default: int) -> int:
     raise ImproperlyConfigured(f"{name} 需要正整数，最大为 2147483647")
 
 
+STUDY_PARALLELISM = min(5, auth_limit("LULLOMI_STUDY_PARALLELISM", 5))
 REGISTER_LIMIT = auth_limit("LULLOMI_REGISTER_LIMIT", 5)
 LOGIN_LIMIT = auth_limit("LULLOMI_LOGIN_LIMIT", 10)
 try:

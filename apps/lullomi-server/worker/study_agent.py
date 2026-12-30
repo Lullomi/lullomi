@@ -113,6 +113,9 @@ def fit(text, start, end, budget):
     def cost(stop):
         return len(encode(encode(text[start:stop]))) - len(encode(encode("")))
 
+    # 两次 JSON 编码后，单个码点最多变为两个反斜杠、u 和四位十六进制。
+    if (end - start) * 7 <= budget:
+        return end
     high = min(end, start + budget)
     if cost(high) <= budget:
         return high

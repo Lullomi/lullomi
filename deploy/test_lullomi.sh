@@ -49,6 +49,20 @@ class ConfigTest(unittest.TestCase):
         cfg = self.parse('postgresql://db.example.com/test')
         self.assertFalse(cfg['LULLOMI_REAL_IP_PROXIES'] or cfg['LULLOMI_REGISTER_LIMIT'] or cfg['LULLOMI_LOGIN_LIMIT'])
 
+    def test_study_parallelism(self):
+        original = self.template.replace('\nstudy_parallelism = 5\n', '\n')
+        self.template = original.replace('[web]', '[web]\nstudy_parallelism = 1')
+        with patch.dict(os.environ, LULLOMI_STUDY_PARALLELISM='4'):
+            cfg = self.parse('postgresql://db/book')
+            self.assertEqual(native.app_environment(cfg)['LULLOMI_STUDY_PARALLELISM'], '1')
+            self.template = original
+            cfg = self.parse('postgresql://db/book')
+            self.assertNotIn('LULLOMI_STUDY_PARALLELISM', native.app_environment(cfg))
+        for bad in ('0', '6', 'abc'):
+            self.template = original.replace('[web]', '[web]\nstudy_parallelism = ' + bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, 'web.study_parallelism'):
+                self.parse('postgresql://db/book')
+
     def test_url(self):
         cfg = self.parse('postgresql://db.example.com:15432/book%20db?sslmode=require', port=9000)
         self.assertEqual(cfg['LULLOMI_HTTP_PORT'], '9000')

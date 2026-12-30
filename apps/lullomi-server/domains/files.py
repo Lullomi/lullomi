@@ -1,5 +1,6 @@
 import os
 import re
+from contextlib import contextmanager
 from datetime import timedelta
 from hashlib import sha256
 from uuid import UUID, uuid4
@@ -34,39 +35,59 @@ from .accounts import policy
 from .maintenance import PREVIEW_TTL, preview_referenced, retire_file
 
 
-def store(uid, raw, media="text/plain", expiry=None):
+@contextmanager
+def stage_file(uid, raw):
+    key = f"{uid}/{uuid4().hex}"
+    dest = settings.FILES / key
+    temp = dest.with_suffix(".part")
+    created = False
+    try:
+        try:
+            dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            require(
+                dest.parent.resolve() == settings.FILES.resolve() / str(uid), 409, "unsafe_path"
+            )
+            with temp.open("xb") as stream:
+                created = True
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+        except OSError:
+            raise Problem(503, "file_write_failed", "附件保存失败，本次写入已取消") from None
+        yield key, sha256(raw).hexdigest(), len(raw)
+    finally:
+        if created:
+            temp.unlink(missing_ok=True)
+
+
+def attach_file(uid, staged, media, expiry=None):
+    key, checksum, size_bytes = staged
     config = policy()
     ensure(active(m.Account, id=uid).select_for_update().first())
     size = active(m.FileObject, owner_id=uid).aggregate(total=Sum("size_bytes"))["total"] or 0
-    require(size + len(raw) <= config.storage_bytes, 413, "storage_full")
-    key = f"{uid}/{uuid4().hex}"
+    require(size + size_bytes <= config.storage_bytes, 413, "storage_full")
     obj = add(
         m.FileObject,
         owner_id=uid,
         storage_key=key,
-        checksum=sha256(raw).hexdigest(),
+        checksum=checksum,
         media_type=media,
-        size_bytes=len(raw),
+        size_bytes=size_bytes,
         status="ready",
         expires_at=expiry,
     )
-
     dest = settings.FILES / key
-    temp = dest.with_suffix(".part")
+    track_file(dest)
     try:
-        dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        require(dest.parent.resolve() == settings.FILES.resolve() / str(uid), 409, "unsafe_path")
-        with temp.open("xb") as stream:
-            stream.write(raw)
-            stream.flush()
-            os.fsync(stream.fileno())
-        track_file(dest)
-        temp.replace(dest)
+        dest.with_suffix(".part").replace(dest)
     except OSError:
         raise Problem(503, "file_write_failed", "附件保存失败，本次写入已取消") from None
-    finally:
-        temp.unlink(missing_ok=True)
     return obj
+
+
+def store(uid, raw, media="text/plain", expiry=None):
+    with stage_file(uid, raw) as staged:
+        return attach_file(uid, staged, media, expiry)
 
 
 def read(obj):
@@ -91,8 +112,15 @@ def read(obj):
     return raw
 
 
+def source_lines(text):
+    return text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+
+
 def parse(text):
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return parse_lines(source_lines(text))
+
+
+def parse_lines(lines):
     # 本站导出的歧义标题使用统一前缀。正文中的普通章号不会再被当作分界。
     explicit = re.match(r"^(?:# )?【章节(?: [0-9]+)?】", lines[0])
     entries = []
@@ -148,7 +176,10 @@ def decode(raw):
 
 
 def split(text, rows):
-    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return split_lines(source_lines(text), rows)
+
+
+def split_lines(lines, rows):
     pos = 0
     result = []
     for row in rows:

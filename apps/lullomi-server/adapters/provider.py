@@ -760,16 +760,29 @@ def complete(
     conn, profile, prompt: str | ChatRequest, delta, session_id: str | None = None
 ) -> tuple[str | ToolBatch, dict]:
     usage = {}
+    check = getattr(delta, "before_send", None)
+    started = False
+
+    def before_send():
+        nonlocal started
+        check()
+        # 交还给传输层后即按可能已发送处理，断流或超时不能重发。
+        started = True
+
     try:
-        return _complete(conn, profile, prompt, delta, session_id, usage)
+        return _complete(
+            conn, profile, prompt, delta, session_id, usage, before_send if check else None
+        )
     except Exception as exc:
         # 保留原异常类型，调用方据此区分明确失败和结果不明，不能因此触发重发。
         if usage:
             exc.model_usage = usage
+        elif check is not None and not started:
+            exc.request_not_sent = True
         raise
 
 
-def _complete(conn, profile, prompt, delta, session_id, usage):
+def _complete(conn, profile, prompt, delta, session_id, usage, before_send):
     protocol = getattr(conn, "protocol", None) or "openai_compatible"
     url, authority, host = address(conn.endpoint, protocol)
     headers = {"Host": authority, "Accept": "text/event-stream, application/json"}
@@ -854,7 +867,7 @@ def _complete(conn, profile, prompt, delta, session_id, usage):
     heartbeat = time.monotonic()
     poll = getattr(delta, "poll", None)
     emit_piece = not interactive or poll is not None
-    with model_stream(url, headers, body, host, poll) as resp:
+    with model_stream(url, headers, body, host, poll, before_send) as resp:
         if resp.status_code != 200:
             _error_usage(protocol, usage, resp)
             if resp.status_code in (400, 401, 403, 404, 405, 413, 415, 422, 429):

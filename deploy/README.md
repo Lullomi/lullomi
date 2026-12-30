@@ -23,7 +23,7 @@ password = 填写数据库密码
 
 | 分区 | 填写方式 |
 | --- | --- |
-| `[web]` | `host` 和 `port` 默认是 `127.0.0.1` 和 `8000`。`workers` 默认 1，控制 API 进程数。`allowed_hosts` 用英文逗号分隔，保留 `127.0.0.1` 供健康检查。HTTPS 启用 `secure_cookie`，仅受信反代能连接应用时才启用 `trust_proxy`。 |
+| `[web]` | `host` 和 `port` 默认是 `127.0.0.1` 和 `8000`。`workers` 默认 1，控制 API 进程数。`study_parallelism` 控制每个拆书任务的分片并发上限，取 1～5，留空或省略时为 5。修改根目录 config.conf 后重启，API 和 Worker 共同生效。原生启动器会过滤宿主环境的 `LULLOMI_STUDY_PARALLELISM`。`allowed_hosts` 用英文逗号分隔，保留 `127.0.0.1` 供健康检查。HTTPS 启用 `secure_cookie`，仅受信反代能连接应用时才启用 `trust_proxy`。 |
 | `[storage]` | `files` 和 `backups` 支持绝对路径或相对项目根目录的路径，两者须独立。附件默认使用站点下的 `files`。Worker 备份目录留空时沿用已存在的站点 `backups` 目录，新站点默认不启用。 |
 | `[security]` | 首次部署且本机无站点记录时，`secret` 和 `model_key` 留空可自动生成，保存到站点目录的 `keys.json`。接入已有站点前须恢复原密钥，分别对应 Django 签名和 Fernet 主密钥。`private_endpoints` 仅填写批准的内网模型地址。 |
 | `[mail]` | 可选 SMTP 服务器、端口、账号、密码和发件人。使用 STARTTLS，默认 587。 |

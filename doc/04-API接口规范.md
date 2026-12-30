@@ -384,19 +384,33 @@ SSE 事件按任务单调编号。事件类型包括 queued、started、node_sta
 | 方法及路径 | 核心契约 |
 | --- | --- |
 | POST /studies、GET /studies、GET S、DELETE S | 本人上传 multipart 字段 file。TXT、Markdown 的查询参数 encoding 可为 utf-8（默认）、gb18030、big5 或带 BOM 的 utf-16。DOCX 和文字 PDF 省略编码。返回 study_id、version_id、title、manifest。详情另含 source_available、章节键与校验值。解析不调用模型 |
+| POST /study-imports、GET S/import | multipart 字段 file 与 encoding 同 POST /studies。上传需 Idempotency-Key，同键复核文件名、原始内容摘要和编码，冲突返回 409。成功返回 202 和 study_id、task_id。进度含 status、reason、stage、done、total，按本人及拆书校验归属。队列超限返回 429，容量不足返回 413 |
+| GET S/manifest | 默认返回原件识别的目录、全部原文行及当前 version_id。可选 start 从 0 起，limit 为 0～1000。带 version_id 时只回指定行，chapters 为空，版本不同返回 412 manifest_changed。未传 limit 保留全部剩余行 |
 | GET S/runs | 仅列本人历次运行和来源状态。source_version 为当次目录版本号，selected_count 为选章数。covered_count 按最新冻结报告统计完整覆盖章数，无报告为 null。report_generation 取最新报告代次，report_generations 降序列出可回看代次，partial 标识最新报告是否有缺口 |
 | PUT S/manifest、POST S/preview | 修订目录传 chapters，If-Match 使用双引号包围的 version_id。预览由服务端绑定当前版本，提交 scope、chapter_ids、dimensions、可选 template_version_id 和 model_profile_id。返回 preview_id、keys、dims、templates、模型、地址与分片策略。source_characters 为所选原文的 Unicode 码点总数，不估算 Token 或费用 |
 | POST S/runs、GET R、GET R/events | 提交已确认的 preview_id，复核资料、连接、授权和模型执行版本。版本失配返回 409 invalid_preview，不创建任务或分析记录。成功返回 202、task_id、run_id。GET R 的 chapters 按原分析版本和章序给出已选章的 chapter_key、ordinal、title，不附全文。状态和事件包含已选、完成、失败与缺口，支持断线续接 |
 | POST R/pause、R/resume、R/cancel、R/retry、R/actions | 专用入口传 expected_generation，通用 actions 另传 action。手动重试复用已完成分片，只继续未完成部分。不明调用禁止直接重发，改变范围需新预览 |
-| GET R/progress | 当前任务的已完成分片只读分页，limit 为 1～100。返回 generation、items、next_cursor。引用未命中返回 unsupported，位置为空，阶段结果不生成正式证据 ID |
+| GET R/progress | 按当前任务的 study_part_completed 事件序号分页，含重试复用的已完成分片。cursor 为从 0 开始的完成条数偏移，limit 为 1～100。返回 generation、items、next_cursor。引用未命中返回 unsupported，位置为空，阶段结果不生成正式证据 ID |
 | GET R/report、GET R/evidence/{evidence_id}、POST R/exports | 报告及 Markdown 导出可指定查询参数 generation，默认最新。返回 coverage、completed_parts、partial、gaps、statistics、findings。缺原件可读历史报告，原文对读不可用。无对应报告返回 404，导出需幂等键 |
 | POST R/notes | 传 finding_id、title、body 和可选 tags。返回 asset_id，初始无作品授权 |
+
+后台分章的资料状态从 `importing` 转为 `ready` 或 `import_failed`。GET S/import 返回本地任务状态，stage 为 queued、extract、pages 或 chapters。done 和 total 在 pages 时按页计，在 chapters 时按章计，未知总量为 0。上传成功只表示已保存原件并入队，未完成时详情、原件目录与分析预览返回 409 study_not_ready。解析失败保留原因，清理未完成目录与原件。DELETE S 可中止导入。仅完整目录进入作者迁移包。无 StudyRun 的本地任务不提供分析操作或报告链接。
+
+POST S/preview 可传 `parallelism`，接受 1、2、3、5，默认 1。返回值为请求数、站点 worker_limit 和部署上限的最小值。签名绑定预览时实际上限和选中章节校验摘要，提交时重新校验版本、模型、权限、模板和限制。上限变化导致校验失败时重新预览。Worker 领取后只可降低已确认的并发数。旧的单路预览仍可在原有效期内提交。
+
+多路运行时，只要有一路收尾，就可以从待处理队列补派下一片，无须等待其他在途分片。进度按实际完成顺序发布，报告保持原有章序规则。GET R/progress 只在末尾追加新完成项。next_cursor 为空表示读取时已到末页。新分片完成后，未读满一页可重读当前页，已读满可从已读条数继续。代次变化时从首页重新读取。
+
+GET R/report 默认返回完整结果。传 `overview=true` 时仅取各维度首条，附 dimension_counts 和有情节结论时的 story_chapters。后者按情节结论顺序列出首个证据章键，缺证据为 null。传 `dimension` 读取该维度的结论，cursor 从 0 开始，limit 默认 50，允许 1～100，仍附 dimension_counts。维度须属于当次运行，不能同时要求总览。伏笔与回收按证据数降序，其余按原顺序。各页沿用同一 generation 的覆盖范围、缺口和统计。
+
+GET R/evidence/{evidence_id} 可选 `context` 为 0～5000，表示引文前后各最多保留的码点数。返回 text_offset 和 truncated。range_start、range_end 始终以整章为基准，客户端减去 text_offset 后校验原句。省略参数读取整章。导出不受界面分页影响。
 
 POST S/preview 返回 `part_count`（所有分片数）、`estimated_calls`（非空分片数，不含手动补跑）和 `requires_call_confirmation`。预计调用达到 100 次，或任一章预计至少调用 10 次且达到常规片数的 4 倍时，额外确认标志为 true。常规片数按每片 6000 个码点向上取整，至少为 1。此时 POST S/runs 还须传与预览次数一致的整数 `confirmed_calls`，缺失或次数不符返回 422 study_calls_unconfirmed，不建任务。该字段参与幂等校验，省略或 null 沿用原请求指纹。
 
 预览与提交绑定内置「析墨」本次使用的系统指令摘要。调用方无须提交智能体 ID 或提示词。segmentation 为 paragraph-v1 或 paragraph-v2 加冒号和正文容量，客户端将其视为只读策略标识。按模型配置扣除预留输出、完整系统指令、模板和消息开销后无法容纳最小正文时，返回 422 required_context_too_long，message 给出按字符估算的最低输入容量和当前可用容量，不截短指令或创建任务。Anthropic 未填 max_tokens 时预留 4096，与实际请求一致。预览后指令变化须重新确认，已入队的新任务在外发前复核不通过时变为 stale。
 
 未记录 `study_prompt` 的旧任务不再外发。Worker 领取后将其标为 stale。旧暂停和失败任务只可取消，继续或重试返回 409 study_preview_required。作者须重新预览和确认，已有冻结报告照常读取。
+
+每个非空分片在连接就绪、发送 HTTP 请求头前再次核验任务状态、代次、租约、来源版本和外发授权。暂停、取消、撤权、租约失效或其他分片已触发停止时，拦下尚未发送的请求。确定未发送的登记记录不产生 `usage` 事件，不计入个人及任务分组的 `calls` 和 `unknown_amounts`，也不阻塞后续恢复。已发送的请求即使被模型服务拒绝或响应中断也保留计量记录。
 
 GET R 的 `awaiting_response` 仅在已暂停且当前代次仍有有效租约内的在途调用时为 true。暂停后允许该请求收尾并计量，不再发布接收量、写入分析结果或派发下一片。页面每两秒重读进度，等调用结束后按 `allowed_actions` 显示可用操作。同一代暂停轮询保留尚未读完的历史列表和部分报告，切换任务或恢复到新一代后丢弃迟到响应。继续会重新发送中断的非空片段，可能再次计费。结果不明时不能继续，返回 409 uncertain。
 

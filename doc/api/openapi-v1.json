@@ -10129,6 +10129,139 @@
         ]
       }
     },
+    "/api/v1/study-imports": {
+      "post": {
+        "operationId": "domains_studies_queue_import",
+        "summary": "Queue Import",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "encoding",
+            "schema": {
+              "default": "utf-8",
+              "enum": [
+                "utf-8",
+                "gb18030",
+                "big5",
+                "utf-16"
+              ],
+              "title": "Encoding",
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "X-CSRFToken",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyImport"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "properties": {
+                  "file": {
+                    "format": "binary",
+                    "title": "File",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "file"
+                ],
+                "title": "FileParams",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/studies/{study_id}/import": {
+      "get": {
+        "operationId": "domains_studies_import_state",
+        "summary": "Import State",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyImportState"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/studies/{study_id}": {
       "get": {
         "operationId": "domains_studies_detail",
@@ -10239,6 +10372,49 @@
               "type": "string"
             },
             "required": true
+          },
+          {
+            "in": "query",
+            "name": "start",
+            "schema": {
+              "default": 0,
+              "title": "Start",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "version_id",
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Version Id"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -10775,6 +10951,52 @@
               "title": "Generation"
             },
             "required": false
+          },
+          {
+            "in": "query",
+            "name": "overview",
+            "schema": {
+              "default": false,
+              "title": "Overview",
+              "type": "boolean"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "dimension",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Dimension"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "default": 0,
+              "title": "Cursor",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -10840,6 +11062,22 @@
               "type": "string"
             },
             "required": true
+          },
+          {
+            "in": "query",
+            "name": "context",
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Context"
+            },
+            "required": false
           }
         ],
         "responses": {
@@ -22591,6 +22829,17 @@
             "title": "Scope",
             "type": "string"
           },
+          "parallelism": {
+            "default": 1,
+            "enum": [
+              1,
+              2,
+              3,
+              5
+            ],
+            "title": "Parallelism",
+            "type": "integer"
+          },
           "chapter_ids": {
             "items": {
               "format": "uuid",
@@ -26830,6 +27079,21 @@
               "$ref": "#/components/schemas/StudyObservation"
             }
           },
+          "story_chapters": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "dimension_counts": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
           "completed_parts": {
             "type": "integer"
           },
@@ -26901,6 +27165,12 @@
           },
           "text": {
             "type": "string"
+          },
+          "text_offset": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -31536,6 +31806,53 @@
           "next_cursor"
         ]
       },
+      "StudyImport": {
+        "type": "object",
+        "properties": {
+          "study_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "task_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "study_id",
+          "task_id"
+        ]
+      },
+      "StudyImportState": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stage": {
+            "type": "string"
+          },
+          "done": {
+            "type": "integer"
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "status",
+          "reason",
+          "stage",
+          "done",
+          "total"
+        ]
+      },
       "StudyUpload": {
         "type": "object",
         "properties": {
@@ -31866,6 +32183,9 @@
           "estimated_calls": {
             "type": "integer"
           },
+          "parallelism": {
+            "type": "integer"
+          },
           "requires_call_confirmation": {
             "type": "boolean"
           },
@@ -31900,6 +32220,7 @@
           "source_characters",
           "part_count",
           "estimated_calls",
+          "parallelism",
           "requires_call_confirmation",
           "dims",
           "endpoint",

@@ -616,7 +616,8 @@ def author_access(request, author_id: UUID, data: Access):
             m.Account.objects.filter(
                 pk=author_id, account_kind="author", is_deleted=False, is_staff=False
             )
-            .select_for_update()
+            # 启停不修改外键引用列。允许持有任务锁的 Worker 写完本次进度事件。
+            .select_for_update(no_key=True)
             .first()
         )
         change(account, is_enabled=data.enabled)
@@ -627,6 +628,9 @@ def author_access(request, author_id: UUID, data: Access):
                 owner_id=author_id,
                 status__in=["queued", "running", "paused", "awaiting_confirmation"],
             ).update(status="cancelled")
+            from .studies import discard_incomplete_imports
+
+            discard_incomplete_imports(author_id)
         audit(request, "enable" if data.enabled else "disable", account.id)
         return fields(account, "is_enabled")
 

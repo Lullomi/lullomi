@@ -2009,6 +2009,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/study-imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Queue Import */
+        post: operations["domains_studies_queue_import"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/studies/{study_id}/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Import State */
+        get: operations["domains_studies_import_state"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/studies/{study_id}": {
         parameters: {
             query?: never;
@@ -5073,6 +5107,12 @@ export interface components {
              * @default all
              */
             scope: string;
+            /**
+             * Parallelism
+             * @default 1
+             * @enum {integer}
+             */
+            parallelism: 1 | 2 | 3 | 5;
             /** Chapter Ids */
             chapter_ids?: string[];
             /**
@@ -6357,6 +6397,10 @@ export interface components {
             summary: string;
             coverage: string[];
             findings: components["schemas"]["StudyObservation"][];
+            story_chapters?: (string | null)[];
+            dimension_counts?: {
+                [key: string]: number;
+            };
             completed_parts: number;
             statistics: null | components["schemas"]["StudyStatistics"];
             partial: boolean;
@@ -6376,6 +6420,8 @@ export interface components {
             quote: string;
             title: string;
             text: string;
+            text_offset?: number;
+            truncated?: boolean;
         };
         RestoredLibrary: {
             projects: string[];
@@ -7600,6 +7646,19 @@ export interface components {
             items: components["schemas"]["ProtectedText"][];
             next_cursor: number | null;
         };
+        StudyImport: {
+            /** Format: uuid */
+            study_id: string;
+            /** Format: uuid */
+            task_id: string;
+        };
+        StudyImportState: {
+            status: string;
+            reason: string | null;
+            stage: string;
+            done: number;
+            total: number;
+        };
         StudyUpload: {
             /** Format: uuid */
             study_id: string;
@@ -7691,6 +7750,7 @@ export interface components {
             source_characters: number;
             part_count: number;
             estimated_calls: number;
+            parallelism: number;
             requires_call_confirmation: boolean;
             dims: {
                 [key: string]: string;
@@ -13725,6 +13785,81 @@ export interface operations {
             };
         };
     };
+    domains_studies_queue_import: {
+        parameters: {
+            query?: {
+                encoding?: "utf-8" | "gb18030" | "big5" | "utf-16";
+            };
+            header: {
+                "X-CSRFToken": string;
+                "Idempotency-Key": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * File
+                     * Format: binary
+                     */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyImport"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    domains_studies_import_state: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                study_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyImportState"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     domains_studies_detail: {
         parameters: {
             query?: never;
@@ -13791,7 +13926,11 @@ export interface operations {
     };
     domains_studies_original_manifest: {
         parameters: {
-            query?: never;
+            query?: {
+                start?: number;
+                limit?: number | null;
+                version_id?: string | null;
+            };
             header?: never;
             path: {
                 study_id: string;
@@ -14076,6 +14215,10 @@ export interface operations {
         parameters: {
             query?: {
                 generation?: number | null;
+                overview?: boolean;
+                dimension?: string | null;
+                cursor?: number;
+                limit?: number;
             };
             header?: never;
             path: {
@@ -14108,7 +14251,9 @@ export interface operations {
     };
     domains_studies_evidence: {
         parameters: {
-            query?: never;
+            query?: {
+                context?: number | null;
+            };
             header?: never;
             path: {
                 study_id: string;

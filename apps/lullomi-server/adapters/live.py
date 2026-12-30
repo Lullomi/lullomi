@@ -7,16 +7,29 @@ import httpx
 
 
 @contextmanager
-def model_stream(url, headers, body, host, poll=None):
+def model_stream(url, headers, body, host, poll=None, before_send=None):
     options = {"headers": headers, "json": body, "extensions": {"sni_hostname": host}}
     settings = {"trust_env": False, "follow_redirects": False, "timeout": 60}
-    if poll is None:
+    if poll is None and before_send is None:
         with httpx.Client(**settings) as client, client.stream("POST", url, **options) as resp:
             yield resp
         return
 
     # 同一协程拥有整个 HTTP 生命周期。ORM 只在事件循环外运行，停止时取消正在等待的 I/O。
     queue = asyncio.Queue(maxsize=32)
+    check = object()
+    if before_send is not None:
+        # 连接就绪后暂停发送，由原 Worker 线程在事件循环外复核数据库授权。
+        # 复核异常时 read 直接退出，finally 取消仍在等待的请求。
+        approved = asyncio.Event()
+
+        async def trace(name, info):
+            if name == "http11.send_request_headers.started":
+                approved.clear()
+                await queue.put(check)
+                await approved.wait()
+
+        options["extensions"]["trace"] = trace
 
     async def receive():
         async with (
@@ -44,7 +57,12 @@ def model_stream(url, headers, body, host, poll=None):
     def read():
         while True:
             value = runner.run(take())
-            poll()
+            if value is check:
+                before_send()
+                approved.set()
+                continue
+            if poll is not None:
+                poll()
             if value is not idle:
                 return value
 

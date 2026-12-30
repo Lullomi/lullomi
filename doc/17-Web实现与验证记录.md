@@ -2,6 +2,20 @@
 
 [运行说明](../apps/lullomi-web/README.md) · [后端交接](./16-后端接口交接.md) · [第二版原型](./UI原型/第二版/README.md) · [142 张图与验收对照](./18-Web原型与验收对照.md) · [验收用例](./11-测试与验收.md) · [部署](../deploy/README.md)
 
+## 2026-12-30 拆书连续调度与目录定位（SD-27、SD-32、SD-23）
+
+Web 第 4 批 U16～U18、G05。[模型联调](../apps/lullomi-web/e2e/model.spec.ts)在本机同源构建、隔离 PostgreSQL、独立 API 和常驻 Worker 下挂起第一章的模拟响应。双路运行时，第一章仍在运行，页面已显示完成 3 / 4，第二到第四章可以阅读。放行后生成报告，四章各请求一次。[模拟导航](../apps/lullomi-web/e2e/navigation.spec.ts)修正对原生 dialog 的定位后，在 100 和 1200 章目录末尾复现拆分后当前章消失。修复后拆分、合并均能看到选中章，包含跨越虚拟列表阈值。阶段结果按完成先后显示，末页新增分片时可以补齐当前页或继续下一页，返回前页顺序稳定。
+
+Node 24.22.3、Chrome。临时生成的 OpenAPI 类型经 cmp 与 src/shared/api.d.ts 一致。`npm run typecheck`、`npm test`（47 项）、`npm run build -- --outDir <临时目录>` 通过。Vite 下 29 项导航专项通过。同源构建执行 `npm run test:e2e -- e2e/navigation.spec.ts e2e/model.spec.ts -g '拆书|分片|暂停|部分报告|重新分章|伏笔|情节章序|逐章先读'`，40 项通过，包含上述导航专项。未运行全站浏览器套件、其他浏览器、移动实机、生产部署或真实模型。无需执行 SQL。[交付与回退](../specs/changes/study-pipeline/spec.md)。
+
+在[发送前复核与计量修订](./15-后端实现与验证记录.md#2026-12-30-拆书发送前复核与用量)后，沿用同一份 Web 构建，新建隔离数据库及文件目录，重启独立 API 和 Worker。以相同筛选条件重跑 Chrome 定向用例，40 项通过（1.3 分钟）。确认首章等待期间另一路可连续完成后三章，暂停会等待在途请求结束，恢复后可以生成报告。发送前的连接时序与调用计数由后端回环测试核验。本轮未改前端代码，未重跑全站浏览器用例。
+
+## 2026-12-29 长篇拆书与进度（SD-27、SD-32、SD-23）
+
+Web 第 4 批 U16～U18、G05。[拆书页](../apps/lullomi-web/src/features/library/Study.vue)对达到 4 MiB 的文件显示上传百分比，受理后查询分章阶段。长目录与进度按可见行渲染。连续同代事件只更新相应片段，缺号、断线和终态读快照。具体报告只查到目标所在历史页，完整历史筛选仍取全部记录。长报告先读总览，按维度每次取 50 条。读取引文时按整章码点偏移复核，支持展开整章。
+
+Node 24.22.3 下 `npm run api`、`npm test`（15 文件 47 项）、`npm run build`（含类型检查）通过。Chrome 使用本地同源构建、独立 PostgreSQL、API、常驻 Worker 和回环模拟模型。执行 `npm run test:e2e -- e2e/navigation.spec.ts e2e/model.spec.ts -g '拆书|分片|暂停|部分报告|重新分章|伏笔|情节章序'`，最终 35 项通过。首次长目录用例未匹配含章序的复选框，修正定位后通过。[联调用例](../apps/lullomi-web/e2e/model.spec.ts)上传约 4.4 MB、540 章合成 TXT，确认前无分析请求，双路只发送选中两章。[模拟导航](../apps/lullomi-web/e2e/navigation.spec.ts)覆盖刷新恢复、1200 章滚动保留选择、跨页第 50 条刷新定位、引文偏移、连续事件与终态共读取两次快照。未跑整套浏览器用例、移动设备、外部站点或真实模型。无须 SQL，部署和回退见[变更说明](../specs/changes/study-pipeline/spec.md)。
+
 ## 2026-12-29 内置析墨的拆书确认（SD-27、SD-32）
 
 Web 第 4 批，U16～U18、G05。[拆书页](../apps/lullomi-web/src/features/library/Study.vue)在确认前说明每片会发送完整提示词和该片原文，列出所选服务与模型。无智能体管理入口。[回环模拟服务](../apps/lullomi-web/e2e/model.spec.ts)核对系统消息含析墨、留出样本验证与第 27 节，用户消息独立，未附加工具。预览显示分片和调用次数。1369 章模拟预览默认禁用提交，勾选后请求携带对应次数。审核后复测，生成类型比对、45 项 Vitest、类型检查、生产构建及 25 项 Chrome 专项通过。选章、按模板分析、原文对读、写法授权和历史报告使用合成样本。未使用真实模型，无需执行 SQL。第二轮三项改动合并后，45 项 Vitest、生产构建和 33 项含建书策划的 Chrome 专项通过。见[记录及回退](../specs/changes/study-ximo-agent/spec.md)。

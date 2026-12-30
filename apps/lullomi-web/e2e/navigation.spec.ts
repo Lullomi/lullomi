@@ -1686,3 +1686,251 @@ for (const { delay, outages = 0, resumed = false } of [
     expect(reportReads()).toBe(1)
   })
 }
+
+test('大文件拆书进入后台，刷新后继续解析并显示长目录和已选章节', async ({ page }) => {
+  const chapters = Array.from({ length: 1200 }, (_, i) => ({
+    id: String(i),
+    ordinal: i + 1,
+    chapter_key: String(i),
+    title: '灯塔第' + (i + 1) + '章',
+  }))
+  await page.route('**/api/v1/auth/csrf', (r) => r.fulfill({ json: { csrf_token: 'fixture' } }))
+  await page.route('**/api/v1/study-imports?encoding=utf-8', (r) =>
+    r.fulfill({ status: 202, json: { study_id: 'nav-study', task_id: 'import' } }),
+  )
+  let done = false
+  await page.route(studyUrl + '/import', (r) =>
+    r.fulfill({
+      json: { status: done ? 'completed' : 'running', stage: 'chapters', done: 400, total: 1200 },
+    }),
+  )
+  await page.route(studyUrl, (r) =>
+    r.fulfill({ json: { id: 'nav-study', title: '灯塔', source_available: true, chapters } }),
+  )
+  await page.goto('/study')
+  await page
+    .locator('input[type=file]')
+    .setInputFiles({
+      name: '灯塔.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.alloc(4 * 1024 * 1024, 65),
+    })
+  await expect(page.getByRole('status')).toContainText('400 / 1200')
+  await page.reload()
+  await expect(page.getByRole('status')).toContainText('正在保存章节')
+  done = true
+  await expect(page.getByText('核对分章 · 共 1200 章')).toBeVisible()
+  await page.getByText('手动选章').click()
+  await page.getByRole('checkbox', { name: /灯塔第1章$/ }).check()
+  const directory = page.locator('.chapters')
+  expect(await directory.locator('label').count()).toBeLessThan(100)
+  await directory.evaluate((e) => (e.scrollTop = e.scrollHeight))
+  await expect(page.getByLabel('灯塔第1200章')).toBeVisible()
+  await directory.evaluate((e) => (e.scrollTop = 0))
+  await expect(page.getByRole('checkbox', { name: /灯塔第1章$/ })).toBeChecked()
+})
+
+for (const count of [100, 1200]) {
+  test(`拆书 ${count} 章目录末尾拆分和合并后仍能看到当前章节`, async ({ page }) => {
+    const chapters = Array.from({ length: count }, (_, i) => ({
+      title: '渡口第' + (i + 1) + '章',
+      start: i * 3,
+      end: (i + 1) * 3,
+      heading: true,
+    }))
+    const lines = chapters.flatMap(({ title }) => [title, '船来了。', '船靠岸了。'])
+    await page.route(studyUrl + '/manifest?*', (route) => {
+      const start = Number(new URL(route.request().url()).searchParams.get('start'))
+      return route.fulfill({
+        json: { version_id: 'v1', chapters, lines: lines.slice(start, start + 1000) },
+      })
+    })
+    await page.goto('/study/nav-study')
+    await button(page, '重新分章').click()
+    const directory = page.getByRole('dialog').locator('.window')
+    await directory.evaluate((e) => (e.scrollTop = e.scrollHeight))
+    await directory.getByTitle(chapters[count - 2].title, { exact: true }).click()
+    await page.getByText('船靠岸了。').click()
+    await button(page, '在此分章').click()
+    const current = directory.locator('.chosen')
+    await expect(page.getByLabel('章节名称')).toHaveValue('新章节')
+    await expect(current).toContainText('新章节')
+    await expect(current).toBeInViewport({ ratio: 0.99 })
+    await button(page, '合并下一章').click()
+    await expect(button(page, '合并下一章')).toBeDisabled()
+    await expect(current).toContainText('新章节')
+    await expect(current).toBeInViewport({ ratio: 0.99 })
+  })
+}
+
+test('拆书长报告按维度翻页，刷新保留结论位置和引文偏移', async ({ page }) => {
+  await withHistory(page)
+  const root = studyUrl + '/runs/nav-run'
+  const entry = {
+    id: 'nav-run',
+    task_id: 'nav-task',
+    dimensions: { 文风: '文风' },
+    status: 'completed',
+    scope: 'all',
+    selected_count: 101,
+    source_available: true,
+    report_generation: 1,
+    report_generations: [1],
+  }
+  await page.route(runsUrl, (r) => r.fulfill({ json: { items: [entry], next_cursor: null } }))
+  await page.route(root + '/report?*', (r) => {
+    const query = new URL(r.request().url()).searchParams
+    const start = Number(query.get('cursor') || 0)
+    const findings = Array.from(
+      { length: query.has('overview') ? 1 : Math.min(50, 101 - start) },
+      (_, i) => ({
+        id: String(start + i),
+        dimension: '文风',
+        claim: '观察' + (start + i + 1),
+        kind: 'observation',
+        evidence_ids: ['abc'],
+        evidence_chapters: ['a'],
+      }),
+    )
+    return r.fulfill({
+      json: {
+        id: 'report',
+        summary: '文本',
+        generation: 1,
+        dimension_counts: { 文风: 101 },
+        coverage: [],
+        gaps: [],
+        findings,
+      },
+    })
+  })
+  await page.route(root + '/evidence/abc?context=1200', (r) =>
+    r.fulfill({
+      json: {
+        chapter_key: 'a',
+        text: '灯🌊海',
+        quote: '🌊',
+        range_start: 1501,
+        range_end: 1502,
+        text_offset: 1500,
+        truncated: true,
+      },
+    }),
+  )
+  await page.goto('/study/nav-study?run=nav-run')
+  await expect(page.getByText(/共 101 条/)).toBeVisible()
+  await button(page, '查看文风').click()
+  await page.getByLabel('结论页码').selectOption('50')
+  await expect(page.getByText('观察51', { exact: true })).toBeVisible()
+  await button(page, '上一条').click()
+  await expect(page.getByText('观察50', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(page.getByText('观察50', { exact: true })).toBeVisible()
+  await expect(page.locator('mark')).toHaveText('🌊')
+  await expect(button(page, '查看整章')).toBeVisible()
+})
+
+test("拆书阶段结果在末页补齐新片段后可继续翻页", async ({ page }) => {
+  await withHistory(page);
+  const path = studyUrl + "/runs/nav-run";
+  const order = [2, 3, 4, 1, 5];
+  const chapters = Array.from({ length: 6 }, (_, i) => ({
+    chapter_key: String(i + 1),
+    ordinal: i + 1,
+    title: "潮声" + (i + 1),
+  }));
+  let done = 3;
+  await page.route(path, (route) =>
+    route.fulfill({
+      json: {
+        status: "running",
+        generation: 1,
+        last_seq: done,
+        allowed_actions: [],
+        chapters,
+        items: chapters.map(({ chapter_key, ordinal }) => ({
+          chapter_key,
+          part_no: 1,
+          status: order.slice(0, done).includes(ordinal)
+            ? "completed"
+            : "running",
+        })),
+      },
+    }),
+  );
+  await page.route(path + "/events", (route) => route.fulfill({ status: 204 }));
+  await page.route(path + "/progress?*", (route) => {
+    const cursor = Number(
+      new URL(route.request().url()).searchParams.get("cursor"),
+    );
+    return route.fulfill({
+      json: {
+        generation: 1,
+        items: order.slice(cursor, Math.min(done, cursor + 4)).map((n) => ({
+          chapter_key: String(n),
+          part_no: 1,
+          findings: [],
+        })),
+        next_cursor: done > cursor + 4 ? cursor + 4 : null,
+      },
+    });
+  });
+  await page.goto("/study/nav-study?run=nav-run");
+  await button(page, "先读已完成片段").click();
+  const heads = page.getByLabel("阶段结果").locator("h3");
+  await expect(heads).toHaveCount(3);
+  for (const count of [4, 5]) {
+    done = count;
+    await button(page, "刷新进度").click();
+    await button(page, "查看新片段").click();
+    if (count === 4) await expect(heads.nth(3)).toContainText("潮声1");
+  }
+  await expect(heads).toHaveText(["潮声5 · 第 1 片"]);
+  await button(page, "上一页").click();
+  await expect(heads).toHaveText(
+    [2, 3, 4, 1].map((n) => "潮声" + n + " · 第 1 片"),
+  );
+});
+
+test('拆书连续进度事件只更新当前章，终态重读一次快照', async ({ page }) => {
+  await withHistory(page)
+  const path = studyUrl + '/runs/nav-run'
+  let reads = 0
+  const items = [{ chapter_key: 'a', part_no: 1, status: 'queued' }]
+  const chapters = [{ chapter_key: 'a', title: '海', ordinal: 1 }]
+  await page.route(path, (r) => {
+    reads++
+    return r.fulfill({
+      json: {
+        chapters,
+        items,
+        allowed_actions: [],
+        generation: 1,
+        status: reads === 1 ? 'running' : 'completed',
+        last_seq: reads === 1 ? 1 : 6,
+      },
+    })
+  })
+  await page.route(path + '/events', (r) => {
+    const events = [
+      'study_part_started',
+      'study_part_receiving',
+      'usage',
+      'study_part_completed',
+      'completed',
+    ]
+    const payload = { generation: 1, data: { chapter_key: 'a', part_no: 1, characters: 50 } }
+    return r.fulfill({
+      contentType: 'text/event-stream',
+      body: events
+        .map(
+          (name, i) =>
+            'id: ' + (i + 2) + '\nevent: ' + name + '\ndata: ' + JSON.stringify(payload) + '\n\n',
+        )
+        .join(''),
+    })
+  })
+  await page.goto('/study/nav-study?run=nav-run')
+  await expect(page.getByRole('heading', { name: '拆书报告' })).toBeVisible()
+  expect(reads).toBe(2)
+})

@@ -1,10 +1,8 @@
 """拆书只播报当前分片的接收量。未校验的模型内容不进入事件或报告。"""
 
-import json
 from time import monotonic
 
-from common.db import SYSTEM, active, actor, require
-from domains import models as m
+from common.db import SYSTEM, actor, require
 
 from . import engine
 
@@ -15,7 +13,14 @@ class StudyStream:
         self.characters = 0
         self.started = self.checked = self.renewed = monotonic()
         self.next_update = 0
-        self.part = None
+        self.part = node.study_part
+
+    def before_send(self):
+        # 只有已经发出的请求可以在暂停后收尾，发送前必须持有运行中的有效租约。
+        with actor(SYSTEM):
+            engine.current(self.node)
+        stop = getattr(self.node, "study_stop", None)
+        require(stop is None or not stop.is_set(), 409, "study_stopped")
 
     def __call__(self, text):
         self.poll()
@@ -28,14 +33,6 @@ class StudyStream:
                 task = self._task()
                 if task.status == "running":
                     engine.validate(task)
-                    if self.part is None:
-                        started = active(
-                            m.TaskEvent,
-                            task_id=task.id,
-                            generation=task.generation,
-                            kind="study_part_started",
-                        ).latest("seq")
-                        self.part = json.loads(started.payload_ref)
                     engine.event(
                         task, "study_part_receiving", self.part | {"characters": self.characters}
                     )
