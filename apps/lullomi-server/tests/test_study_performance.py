@@ -257,7 +257,7 @@ def test_parallel_study(model, monkeypatch, outcome):
             "4",
         ]
     elif outcome == "timeout":
-        assert state["allowed_actions"] == ["cancel"] and not tick()
+        assert state["allowed_actions"] == ["reconcile", "cancel"] and not tick()
     elif outcome == "gap":
         report = model.call("GET", path + "/report")
         assert report["completed_parts"] == 3 and state["queue_reason"] == "study_no_findings"

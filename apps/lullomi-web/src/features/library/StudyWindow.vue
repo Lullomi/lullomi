@@ -5,6 +5,7 @@ const props = defineProps<{
   height: number;
   grid?: boolean;
   currentIndex?: number;
+  preserveScroll?: boolean;
 }>();
 const root = ref<HTMLElement>();
 const cells = ref<HTMLElement>();
@@ -35,11 +36,33 @@ const last = computed(() =>
 const visible = computed(() =>
   props.rows.slice(first.value * columns.value, last.value * columns.value),
 );
+// 只滚动列表本身。窄屏页签隐藏时，等恢复可见再定位。
+let pendingIndex: number | undefined;
+function reveal(index: number) {
+  const el = root.value;
+  if (!el?.clientHeight) {
+    pendingIndex = index;
+    return;
+  }
+  pendingIndex = undefined;
+  const firstRow = Math.max(0, Math.floor(index / columns.value) - 1);
+  const row = cells.value?.children[firstRow * columns.value];
+  el.scrollTop = virtual.value
+    ? firstRow * props.height
+    : row
+      ? row.getBoundingClientRect().top -
+        el.getBoundingClientRect().top +
+        el.scrollTop
+      : 0;
+  scroll.value = el.scrollTop;
+}
+defineExpose({ reveal });
 let observer: ResizeObserver | undefined;
 onMounted(() => {
   observer = new ResizeObserver(([entry]) => {
     width.value = entry.contentRect.width;
     viewport.value = entry.contentRect.height;
+    if (pendingIndex != null && viewport.value) reveal(pendingIndex);
   });
   observer.observe(root.value!);
 });
@@ -50,7 +73,7 @@ watch(
     const el = root.value;
     if (!el) return;
     if (props.currentIndex == null) {
-      el.scrollTop = 0;
+      if (!props.preserveScroll) el.scrollTop = 0;
     } else if (virtual.value) {
       const top = Math.floor(props.currentIndex / columns.value) * props.height;
       el.scrollTop = Math.min(

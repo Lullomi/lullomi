@@ -1,16 +1,20 @@
 import json
 import re
+from bisect import bisect_right
+from collections import defaultdict
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import timedelta
 from itertools import batched
 from threading import Event
 from typing import Literal
+from urllib.parse import urlsplit
 from uuid import UUID, uuid4, uuid5
 
 from django.conf import settings
 from django.core import signing
 from django.db import connections
-from django.db.models import Count, OuterRef, Subquery
+from django.db.models import Count, JSONField, OuterRef, Subquery
+from django.db.models.functions import Cast
 from ninja import File, Status, UploadedFile
 from pydantic import Field
 
@@ -67,6 +71,15 @@ class RunPreview(Input):
 class RunStart(Input):
     preview_id: str
     confirmed_calls: int | None = Field(None, ge=0, strict=True, exclude_if=lambda v: v is None)
+
+
+class StudyReconcile(Input):
+    expected_generation: int = Field(strict=True)
+    review_id: str = Field(pattern="^[0-9a-f]{64}$")
+    decision: Literal["skip", "retry"]
+    confirmed_repeat_cost: bool | None = Field(
+        None, strict=True, exclude_if=lambda value: value is None
+    )
 
 
 class Note(Input):
@@ -737,6 +750,107 @@ def start(request, study_id: UUID, data: RunStart):
         return Status(202, replay(request, data.model_dump(), submit))
 
 
+def previous_calls(task, wanted):
+    """找出将随续跑重发的片段最近一次未被作废的调用登记。"""
+    if not wanted:
+        return []
+    scope = {"owner_id": task.owner_id, "task_id": task.id, "generation__lte": task.generation}
+    nodes = {
+        pk: (path, generation)
+        for pk, path, generation in active(m.NodeRun, **scope).values_list(
+            "id", "node_path", "generation"
+        )
+    }
+    timestamps, paths = defaultdict(list), defaultdict(list)
+    if any(path == "study" for path, _ in nodes.values()):
+        starts = active(m.TaskEvent, **scope, kind="study_part_started").order_by("seq")
+        for generation, created, payload in starts.values_list(
+            "generation", "created_at", "payload_ref"
+        ):
+            part = json.loads(payload)
+            timestamps[generation].append(created)
+            paths[generation].append(f"study/{part['chapter_key']}/{part['part_no']}")
+    repeated = []
+    calls = active(m.ModelCall, owner_id=task.owner_id, node_run_id__in=nodes).order_by(
+        "-created_at", "-id"
+    )
+    for call in calls.values("node_run_id", "status", "call_id", "model_name", "created_at"):
+        path, generation = nodes[call.pop("node_run_id")]
+        if path == "study":
+            # 单路同代复用节点，调用登记在对应启动事件之后、下一片启动之前。
+            index = bisect_right(timestamps[generation], call["created_at"]) - 1
+            if index < 0:
+                continue
+            path = paths[generation][index]
+        if path in wanted:
+            repeated.append(wanted.pop(path) | {"call": call})
+            if not wanted:
+                break
+    return sorted(repeated, key=lambda row: (row["chapter_key"], row["part_no"]))
+
+
+def review_state(task, items):
+    """有效租约内的请求仍可能正常返回，先等它收尾。"""
+    if task.status not in ("uncertain", "paused"):
+        return False, None
+    scope = {"owner_id": task.owner_id, "task_id": task.id, "generation": task.generation}
+    nodes = active(m.NodeRun, **scope)
+    calls = list(
+        active(
+            m.ModelCall,
+            owner_id=task.owner_id,
+            node_run_id__in=nodes.values("id"),
+            status__in=["running", "uncertain"],
+        ).values("node_run_id", "status", "call_id", "model_name", "created_at")
+    )
+    if not calls and task.status == "paused":
+        return False, None
+    live = [c["node_run_id"] for c in calls if c["status"] == "running"]
+    if live and nodes.filter(id__in=live, status="running", lease_until__gt=engine.now()).exists():
+        return True, None
+    if not task.input_refs.get("study_prompt"):
+        return False, None
+
+    # 并发节点路径含章键和片号。单路复用根节点，中断的只能是最后启动的一片。
+    paths = dict(
+        nodes.filter(id__in=[c["node_run_id"] for c in calls]).values_list("id", "node_path")
+    )
+    by_part = {}
+    for call in calls:
+        path = paths[call.pop("node_run_id")]
+        if path == "study":
+            last = active(m.TaskEvent, **scope, kind="study_part_started").order_by("-seq").first()
+            if not last:
+                return False, None
+            part = json.loads(last.payload_ref)
+            path = f"study/{part['chapter_key']}/{part['part_no']}"
+        by_part[path] = call
+    parts, other = [], {}
+    for item in items:
+        if item["status"] in ("completed", "cancelled"):
+            continue
+        key, number = item["chapter_key"], item["part_no"]
+        path = f"study/{key}/{number}"
+        call = by_part.get(path)
+        if call or item["status"] in ("uncertain", "running"):
+            parts.append({"chapter_key": key, "part_no": number, "call": call})
+        else:
+            other[path] = {"chapter_key": key, "part_no": number}
+    # 缺失关联时不能把不明调用误当成可直接续跑的排队片段。
+    if sum(p["call"] is not None for p in parts) != len(calls):
+        return False, None
+    parts.sort(key=lambda row: (row["chapter_key"], row["part_no"]))
+    repeat_parts = previous_calls(task, other)
+    can_skip = bool(parts) and len(parts) < sum(i["status"] != "cancelled" for i in items)
+    return False, {
+        "parts": parts,
+        "repeat_parts": repeat_parts,
+        "can_skip": can_skip,
+        "service_host": urlsplit(task.input_refs.get("endpoint", "")).hostname,
+        "review_id": digest([task.id, task.generation, task.status, parts, repeat_parts, can_skip]),
+    }
+
+
 @api.get(R)
 def state(request, study_id: UUID, run_id: UUID):
     r = run(request.user.id, study_id, run_id)
@@ -750,25 +864,16 @@ def state(request, study_id: UUID, run_id: UUID):
         .annotate(last_seq=Subquery(latest.values("seq")[:1]))
         .first()
     )
-    awaiting = (
-        task.status == "paused"
-        and active(
-            m.ModelCall,
-            owner_id=r.owner_id,
-            status="running",
-            node_run_id__in=active(
-                m.NodeRun,
-                task_id=task.id,
-                generation=task.generation,
-                status="running",
-                lease_until__gt=engine.now(),
-            ).values("id"),
-        ).exists()
-    )
-    result = summary(task, last_seq=task.last_seq or 0)
     items = list(
         active(m.StudyItem, **base, run_id=r.id).values("chapter_key", "part_no", "status")
     )
+    awaiting, recovery = review_state(task, items)
+    result = summary(task, last_seq=task.last_seq or 0)
+    if awaiting:
+        result["allowed_actions"] = ["cancel"]
+    elif recovery:
+        result["recovery"] = recovery
+        result["allowed_actions"] = ["reconcile", "cancel"]
     received = 0
     if task.status == "running":
         latest_event = (
@@ -828,6 +933,73 @@ def control(request, study_id: UUID, run_id: UUID, data: Action):
         return control_task(request, r.task_id, data, data.model_dump())
 
 
+@api.post(R + "/reconcile", operation_id="study_reconcile")
+def reconcile(request, study_id: UUID, run_id: UUID, data: StudyReconcile):
+    uid = request.user.id
+
+    def recover():
+        task = ensure(
+            active(m.Task, owner_id=uid, study_id=study_id, id=r.task_id)
+            .select_for_update()
+            .first()
+        )
+        require(
+            task.generation == data.expected_generation and task.status in ("paused", "uncertain"),
+            409,
+            "invalid_transition",
+            "任务状态已变化，请重新核对。",
+        )
+        engine.validate(task)
+        items = active(
+            m.StudyItem, owner_id=uid, study_id=study_id, version_id=r.version_id, run_id=r.id
+        )
+        rows = list(items.values("id", "chapter_key", "part_no", "status", "lock_version"))
+        _, review = review_state(task, rows)
+        require(
+            review
+            and review["review_id"] == data.review_id
+            and (data.decision != "skip" or review["can_skip"]),
+            409,
+            "study_review_changed",
+            "调用记录已变化或仍在处理中，请刷新后核对。",
+        )
+        require(
+            data.confirmed_repeat_cost is True
+            or not (review["repeat_parts"] or (data.decision == "retry" and review["parts"])),
+            422,
+            "study_repeat_cost_unconfirmed",
+            "请确认重新发送的片段可能产生重复计费。",
+        )
+        engine.check_queue_capacity(uid)
+        affected = {(p["chapter_key"], p["part_no"]) for p in review["parts"]}
+        status = "cancelled" if data.decision == "skip" else "queued"
+        for row in rows:
+            if (row["chapter_key"], row["part_no"]) in affected:
+                changed = items.filter(id=row["id"], lock_version=row["lock_version"]).update(
+                    status=status
+                )
+                require(changed == 1, 409, "version_conflict")
+        engine.event(task, "study_reconciled", {"decision": data.decision, "parts": len(affected)})
+        refs = task.input_refs
+        if not refs.get("study_recovery"):
+            refs["study_recovery"] = True
+            refs["access_version"] = engine.study_recovery_access(refs["access_version"])
+        change(
+            task,
+            status="queued",
+            generation=task.generation + 1,
+            queue_reason="waiting_for_worker",
+            input_refs=refs,
+        )
+        engine.enqueue(task)
+        return summary(task)
+
+    with actor(uid):
+        engine.lock_author(uid)
+        r = run(uid, study_id, run_id)
+        return replay(request, data.model_dump(), recover)
+
+
 @api.get(R + "/report")
 def report(
     request,
@@ -838,6 +1010,7 @@ def report(
     dimension: str | None = None,
     cursor: int = 0,
     limit: int = 50,
+    chapter_key: UUID | None = None,
 ):
     r = run(request.user.id, study_id, run_id)
     reports = active(m.StudyReport, owner_id=r.owner_id, study_id=study_id, run_id=r.id)
@@ -866,6 +1039,11 @@ def report(
         "version_id": r.version_id,
     }
     findings = active(m.StudyFinding, **base, report_id=rep.id)
+    if chapter_key is not None:
+        one(m.StudySelection, **base, chapter_key=chapter_key)
+        # 先限定有该章依据的结论，再统计和分页。对读时仍返回跨章结论的全部依据。
+        links = active(m.StudyEvidence, **base, chapter_key=chapter_key)
+        findings = findings.filter(id__in=links.values("finding_id"))
     extra = {}
     if overview or dimension is not None:
         from django.db.models import IntegerField, Value
@@ -1088,7 +1266,7 @@ def chapter_parts(r, refs, *, pending=False):
         m.StudyItem, owner_id=r.owner_id, study_id=r.study_id, version_id=r.version_id, run_id=r.id
     )
     if pending:
-        rows = rows.exclude(status="completed").defer("result_ref")
+        rows = rows.exclude(status__in=["completed", "cancelled"]).defer("result_ref")
     items = {(x.chapter_key, x.part_no): x for x in rows}
     if pending:
         chapters = chapters.filter(chapter_key__in={key for key, _ in items})
@@ -1118,17 +1296,30 @@ def observed(row, offset, text):
 
 
 @api.get(R + "/progress")
-def progress(request, study_id: UUID, run_id: UUID, cursor: int = 0, limit: int = 20):
+def progress(
+    request,
+    study_id: UUID,
+    run_id: UUID,
+    cursor: int = 0,
+    limit: int = 20,
+    chapter_key: UUID | None = None,
+):
     """只读当前运行已完成的分片。正式报告与证据标识在代次结束后产生。"""
     r = run(request.user.id, study_id, run_id)
     task = one(m.Task, owner_id=r.owner_id, study_id=study_id, id=r.task_id)
     require(0 <= cursor and 1 <= limit <= 100)
     base = {"owner_id": r.owner_id, "study_id": study_id, "version_id": r.version_id}
     # 写回和完成事件在同一事务内，任务锁保证后续完成的分片只追加到末尾。
+    completed = active(
+        m.TaskEvent, owner_id=r.owner_id, task_id=task.id, kind="study_part_completed"
+    )
+    if chapter_key is not None:
+        one(m.StudySelection, **base, run_id=r.id, chapter_key=chapter_key)
+        completed = completed.alias(payload=Cast("payload_ref", JSONField())).filter(
+            payload__chapter_key=str(chapter_key)
+        )
     events = list(
-        active(m.TaskEvent, owner_id=r.owner_id, task_id=task.id, kind="study_part_completed")
-        .order_by("seq")
-        .values_list("payload_ref", flat=True)[cursor : cursor + limit + 1]
+        completed.order_by("seq").values_list("payload_ref", flat=True)[cursor : cursor + limit + 1]
     )
     keys = [
         (UUID(part["chapter_key"]), part["part_no"]) for part in map(json.loads, events[:limit])

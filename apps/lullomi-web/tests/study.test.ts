@@ -97,3 +97,16 @@ it('短上下文按原章偏移校验包含非 BMP 字符的引文', () => {
   expect(quoteParts(excerpt)).toEqual(['灯', '🌊', '海'])
   expect(quoteParts({ ...excerpt, text_offset: 1501 })).toBeUndefined()
 })
+
+it('同章跳过的片段保留缺口，仍有待分析的片段时显示待执行', () => {
+  const rows = chapterProgress(chapters, [
+    part('a', 1, 'completed'),
+    part('a', 2, 'cancelled'),
+    part('c', 1, 'cancelled'),
+    part('c', 2, 'queued'),
+  ])
+  expect(rows.map((r) => [r.status, r.done, r.total])).toEqual([
+    ['cancelled', 1, 2],
+    ['queued', 0, 2],
+  ])
+})

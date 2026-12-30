@@ -101,6 +101,13 @@ class Action(Input):
     approved_text: str | None = Field(None, min_length=1, max_length=100000)
 
 
+def blocking_calls(t):
+    # 拆书核对后保留旧调用的真实状态和用量。新代次仍须独立检查。
+    if t.kind == "study" and t.input_refs.get("study_recovery"):
+        return engine.unresolved_calls(t.id, t.generation)
+    return engine.unresolved_calls(t.id)
+
+
 def summary(t, *, last_seq=None):
     actions = {
         "queued": ["pause", "cancel"],
@@ -121,13 +128,13 @@ def summary(t, *, last_seq=None):
             for n in group
         ):
             actions.append("skip")
-    if t.status == "paused" and engine.unresolved_calls(t.id):
+    if t.status == "paused" and blocking_calls(t):
         actions = ["cancel"]
     result = fields(t, "status generation kind chapter_id queue_reason")
     if (
         t.kind == "study"
         and not t.input_refs.get("study_prompt")
-        and t.status in ("paused", "failed")
+        and t.status in ("paused", "failed", "uncertain")
     ):
         result["queue_reason"] = "study_preview_required"
         actions = ["cancel"]
@@ -324,7 +331,7 @@ def transition(t, data):
     require(t.status in permitted, 409, "invalid_transition")
     if state == "queued":
         engine.validate(t)
-        require(not engine.unresolved_calls(t.id), 409, "uncertain")
+        require(not blocking_calls(t), 409, "uncertain")
         engine.check_queue_capacity(t.owner_id)
         if data.action in ("rewind", "skip"):
             refs = t.input_refs

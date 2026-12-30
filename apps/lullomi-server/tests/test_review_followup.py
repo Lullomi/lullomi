@@ -235,7 +235,14 @@ def test_task_control_locks_author_first(monkeypatch, study):
     req = Obj(user=Obj(id=uid))
     body = tasks.Action(action="resume", expected_generation=1)
     order = []
-    task = Obj(id=task_id, owner_id=uid, generation=1, status="paused")
+    task = Obj(
+        id=task_id,
+        owner_id=uid,
+        generation=1,
+        status="paused",
+        kind="study" if study else "write",
+        input_refs={},
+    )
 
     def active(cls, **kw):
         order.append(cls)

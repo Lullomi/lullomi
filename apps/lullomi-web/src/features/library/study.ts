@@ -31,7 +31,7 @@ export function chapterProgress(chapters: State['chapters'], items: State['items
   return chapters.map((ch) => {
     const group = groups.get(ch.chapter_key) ?? []
     const done = group.filter((part) => part.status === 'completed').length
-    const pending = ['uncertain', 'failed', 'running', 'queued'].find((status) =>
+    const pending = ['uncertain', 'failed', 'running', 'queued', 'cancelled'].find((status) =>
       group.some((part) => part.status === status),
     )
     return {

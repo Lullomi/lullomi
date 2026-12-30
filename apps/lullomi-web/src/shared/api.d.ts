@@ -2165,6 +2165,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/studies/{study_id}/runs/{run_id}/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reconcile */
+        post: operations["study_reconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/studies/{study_id}/runs/{run_id}/report": {
         parameters: {
             query?: never;
@@ -5135,6 +5152,20 @@ export interface components {
             /** Template Version Id */
             template_version_id?: string | null;
         };
+        /** StudyReconcile */
+        StudyReconcile: {
+            /** Expected Generation */
+            expected_generation: number;
+            /** Review Id */
+            review_id: string;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "skip" | "retry";
+            /** Confirmed Repeat Cost */
+            confirmed_repeat_cost?: boolean | null;
+        };
         /** Note */
         Note: {
             /**
@@ -7763,6 +7794,37 @@ export interface components {
             };
             preview_id: string;
         };
+        StudyRecovery: {
+            review_id: string;
+            can_skip: boolean;
+            service_host: string | null;
+            parts: {
+                /** Format: uuid */
+                chapter_key: string;
+                part_no: number;
+                call: {
+                    /** Format: uuid */
+                    call_id: string;
+                    model_name: string;
+                    /** Format: date-time */
+                    created_at: string;
+                    status: string;
+                } | null;
+            }[];
+            repeat_parts: {
+                /** Format: uuid */
+                chapter_key: string;
+                part_no: number;
+                call: {
+                    /** Format: uuid */
+                    call_id: string;
+                    model_name: string;
+                    /** Format: date-time */
+                    created_at: string;
+                    status: string;
+                } | null;
+            }[];
+        };
         StudyProgress: {
             /** Format: uuid */
             id: string;
@@ -7781,6 +7843,7 @@ export interface components {
             allowed_actions: string[];
             /** Format: uuid */
             flow_version_id: string | null;
+            recovery?: components["schemas"]["StudyRecovery"];
             received_characters: number;
             awaiting_response: boolean;
             chapters: {
@@ -14211,6 +14274,45 @@ export interface operations {
             };
         };
     };
+    study_reconcile: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRFToken": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                study_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StudyReconcile"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSnapshot"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     domains_studies_report: {
         parameters: {
             query?: {
@@ -14219,6 +14321,7 @@ export interface operations {
                 dimension?: string | null;
                 cursor?: number;
                 limit?: number;
+                chapter_key?: string | null;
             };
             header?: never;
             path: {
@@ -14461,6 +14564,7 @@ export interface operations {
             query?: {
                 cursor?: number;
                 limit?: number;
+                chapter_key?: string | null;
             };
             header?: never;
             path: {

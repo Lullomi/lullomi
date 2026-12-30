@@ -896,15 +896,20 @@ def test_linked_evidence_retry_and_library_backup(
             copy = other.call("POST", "/me/restores/" + prev["restore_id"] + "/commit", {})
         study = "/studies/" + copy["studies"][0]
         new_url = study + "/runs/" + other.call("GET", study + "/runs")["items"][0]["id"]
-        rows = other.call("GET", new_url + "/report")["findings"]
+        current = other.call("GET", new_url)
+        restored = other.call("GET", new_url + "/report")
+        rows = restored["findings"]
         (pair,) = [row for row in rows if len(row["evidence_ids"]) == 2]
-        assert pair["evidence_chapters"] == [
-            ch["chapter_key"] for ch in other.call("GET", new_url)["chapters"]
-        ]
+        assert pair["evidence_chapters"] == [ch["chapter_key"] for ch in current["chapters"]]
         assert set(pair["evidence_chapters"]).isdisjoint(first["coverage"])
         for idx, key in enumerate(pair["evidence_ids"]):
             data = other.call("GET", new_url + "/evidence/" + key, status=200 if include else 404)
             if include:
                 assert data["quote"] == ["她捡到旧钥匙。", "他用旧钥匙开门。"][idx]
-        assert len(other.call("GET", new_url + "/report?generation=1")["findings"]) == 1
+        old = other.call("GET", new_url + "/report?generation=1")
+        assert len(old["findings"]) == 1
+        assert old["coverage"] == pair["evidence_chapters"][:1]
+        assert old["gaps"] == [first["gaps"][0] | {"chapter_key": pair["evidence_chapters"][1]}]
+        assert all(item["status"] == "completed" for item in current["items"])
+        assert restored["generation"] == 2 and restored["coverage"] == pair["evidence_chapters"]
         assert a.calls == [1, 2, 2]

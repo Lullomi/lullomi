@@ -282,7 +282,7 @@ def projections(schemas):
         "Draft",
     )
     bind(
-        "tasks.action studies.control study_pause study_resume study_cancel study_retry",
+        "tasks.action studies.control study_pause study_resume study_cancel study_retry study_reconcile",
         "TaskSnapshot",
     )
     expose(
@@ -688,16 +688,38 @@ def projections(schemas):
             "preview_id": TEXT,
         },
     )
+    recovery_part = record(
+        {
+            "chapter_key": ID,
+            "part_no": INT,
+            "call": nullable(
+                record({"call_id": ID, "model_name": TEXT, "created_at": TIME, "status": TEXT})
+            ),
+        }
+    )
+    recovery = expose(
+        "",
+        "StudyRecovery",
+        {
+            "review_id": TEXT,
+            "can_skip": BOOL,
+            "service_host": nullable(TEXT),
+            "parts": array(recovery_part),
+            "repeat_parts": array(recovery_part),
+        },
+    )
     expose(
         "studies.state",
         "StudyProgress",
         schemas["TaskSnapshot"]["properties"]
         | {
+            "recovery": recovery,
             "received_characters": INT,
             "awaiting_response": {"type": "boolean"},
             "chapters": array(record({"chapter_key": ID, "ordinal": INT, "title": TEXT})),
             "items": array(record({"chapter_key": ID, "part_no": INT, "status": TEXT})),
         },
+        optional=("recovery",),
     )
     reading = expose(
         "",

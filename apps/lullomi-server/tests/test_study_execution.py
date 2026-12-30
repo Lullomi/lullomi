@@ -43,6 +43,38 @@ def test_empty_part_is_a_retryable_gap_not_a_stop(model, monkeypatch):
     assert tick() and a.call("GET", path)["status"] == "completed"
     assert len(a.calls) == 3 and a.calls[0] == a.calls[2]
     assert a.call("GET", path + "/report?generation=1") == partial
+    first = state["chapters"][0]["chapter_key"]
+    assert not a.call("GET", path + f"/report?generation=1&chapter_key={first}")["findings"]
+
+
+def test_read_chapter_filters_before_paging_and_keeps_report_scope(model, monkeypatch):
+    from uuid import uuid4
+
+    from tests.conftest import Author
+
+    path = submit(model, "第一章 同名\n潮退。\n第二章 同名\n灯亮。")
+    answers = iter(
+        [
+            '[{"dimension":"文风","claim":"海","quote":"潮退"}]',
+            '[{"dimension":"文风","claim":"岸","quote":"灯亮"}]',
+        ]
+    )
+    monkeypatch.setattr(provider, "complete", lambda *args: (next(answers), {}))
+    assert tick()
+    second = model.call("GET", path)["chapters"][1]["chapter_key"]
+    for query in ("overview=true", "dimension=文风&limit=1"):
+        report = model.call("GET", path + f"/report?{query}&chapter_key={second}")
+        assert report["completed_parts"] == len(report["coverage"]) == 2
+        assert report["dimension_counts"] == {"文风": 1}
+        assert [f["claim"] for f in report["findings"]] == ["岸"]
+    progress = model.call("GET", path + f"/progress?chapter_key={second}&limit=1")
+    assert [part["chapter_key"] for part in progress["items"]] == [second]
+    assert progress["next_cursor"] is None
+    other = Author("another-reader")
+    for endpoint in ("report", "progress"):
+        base = path + f"/{endpoint}?chapter_key="
+        model.call("GET", base + str(uuid4()), status=404)
+        other.call("GET", base + second, status=404)
 
 
 @pytest.mark.parametrize(
@@ -105,7 +137,7 @@ def test_unknown_stops_other_chapters_and_cannot_retry(model, monkeypatch):
     monkeypatch.setattr(provider, "complete", interrupted)
     assert tick()
     state = model.call("GET", path)
-    assert state["status"] == "uncertain" and state["allowed_actions"] == ["cancel"]
+    assert state["status"] == "uncertain" and state["allowed_actions"] == ["reconcile", "cancel"]
     model.call("POST", path + "/retry", {"expected_generation": 1}, 409)
     assert not tick() and m.ModelCall.objects.get().status == "uncertain"
 
@@ -202,7 +234,7 @@ def test_pause_does_not_mask_real_stream_interruption(model, monkeypatch):
     monkeypatch.setattr(provider, "complete", reply)
     assert tick()
     state = model.call("GET", path)
-    assert not state["awaiting_response"] and state["allowed_actions"] == ["cancel"]
+    assert not state["awaiting_response"] and state["allowed_actions"] == ["reconcile", "cancel"]
     assert m.ModelCall.objects.get().status == "uncertain"
     model.call("POST", path + "/resume", {"expected_generation": 1}, 409)
 
