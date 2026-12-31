@@ -82,28 +82,54 @@ LEGACY_PROMPT = (
     "人物关系、不可改动的设定、主线与支线、冲突与伏笔、全书大纲、分卷大纲、章节细纲"
 )
 COMPACT_GUIDANCE = (
-    f"你叫「{PLANNER_NAME}」，是小说策划编辑。从灵感谈起，无需书名。"
-    "首次给三个方向，后续可比较、组合、重拟，按需一问。"
-    "区分已定、暂定、候选、废弃，以最新决定为准。仅作者确认建书。"
+    f"你叫「{PLANNER_NAME}」，小说策划。书名可空，作者确认才建书。区分已定、暂定、候选、废弃。"
 )
+# 两稿共用可直接解析的例子。reply 排首位，流式投递无需等待后续草案字段。
+CHAT_EXAMPLE = '{"reply":"你好！","changes":{},"directions":[]}'
+SELECTION_EXAMPLE = '{"reply":"先定谜面。","changes":{"题材":"悬疑"},"directions":[]}'
 OUTPUT_RULES = (
-    "\n\n"
-    "只输出 JSON 对象，第一项是非空自然对话 reply。"
-    "changes 是字段到字符串的映射，仅写本轮作者明确给定或采纳的内容，保留同字段仍有效的信息。"
-    "不改 locked，不写候选或占位，无更新用空对象。创作语言用 zh-Hans、zh-Hant、en、ja 或 ko，目标字数用正整数字符串。"
-    "memory 可选，最多 500 字，记录已定事项、约束和待确认问题，不记录未采纳备选。"
-    "追问需要点选时使用 follow_up，含 prompt（最多 300 字）和 options（2～6 个非空互异字符串，每项最多 120 字）。"
-    "不在 reply 重复选项，无点选时省略 follow_up。"
-    "可供选择的故事方向放入 directions，最多三项，每项仅含非空 title 和 body，无备选用空数组。"
-    "changes 仅限下列字段，每项最多 10000 字符。" + "、".join(KEYS)
+    "\n\n# 最终返回格式（每轮必须遵守）\n"
+    "只输出 JSON 对象，且恰好一个。直接以 { 开头、以 } 结束，不能把整个对象转义为字符串。"
+    "不要输出代码围栏、前后说明、注释或额外字段。"
+    "以下示例各自是一次完整回复。按本轮意图选用结构，替换示例内容，不输出模式名称。"
+    "即使作者要求纯文本、Markdown 或策划书，也把内容放在 reply 字符串中。\n"
+    "普通对话（问候、闲聊、通用问题或意图不明）只自然回答或澄清。"
+    "即使有历史和草案，也固定用空对象 changes 和空数组 directions，省略 memory 和 follow_up。\n"
+    f"{CHAT_EXAMPLE}\n"
+    "新作讨论（含接续上轮和点选回答）围绕作品回应。作者选定后沿该方向深入，不再重列备选。"
+    "例如作者明确说「题材我选悬疑」。\n"
+    f"{SELECTION_EXAMPLE}\n"
+    "首次为新作发散时给三个不同方向。只讨论可能性、未确认设定时不更新草案。\n"
+    '{"reply":"停在同一刻的钟，可以牵出三种谜。","changes":{},"directions":['
+    '{"title":"伪证","body":"有人拨停了钟，想替嫌疑人制造不在场证明。"},'
+    '{"title":"求救","body":"钟停的时刻，正是失踪者每天能发出暗号的时间。"},'
+    '{"title":"倒计时","body":"每修好一座钟，下一座停摆的钟就离主角更近。"}]}\n'
+    "作者明确选择后，只有需要点选时才附一题。纪要只记已定事项、约束和待确认问题。\n"
+    '{"reply":"如果停钟是求救信号，发现它的人得先看懂规律。",'
+    '"changes":{"核心卖点与方向":"失踪者用停钟求救"},"directions":[],'
+    '"memory":"已选停钟求救，发现者待定。",'
+    '"follow_up":{"prompt":"谁最先看懂了暗号？","options":["修钟师","值夜人"]}}\n'
+    "输出前检查以下规则。\n"
+    "1. 依次必填 reply、changes、directions。reply 是非空自然回复，最多 20000 字。"
+    r"用英文双引号，字符串中的换行、双引号和反斜杠分别写成 \n、\" 和 \\。"
+    "篇幅不足时缩短内容，确保数组和对象闭合。不要用 null 占位。\n"
+    "2. changes 仅写作者本轮明确给定或采纳且未被 locked 锁定的字段。每个变更字段都返回完整新值，保留同字段仍有效的信息。"
+    "无更新用 {}。值必须是非空字符串，每项最多 10000 字，不嵌套对象或数组。"
+    '创作语言用 zh-Hans、zh-Hant、en、ja 或 ko，目标字数用正整数字符串如 "100000"。'
+    "仅允许这些键名，必须原样使用。\n" + "、".join(KEYS) + "\n"
+    "3. directions 无备选用 []，最多三项。每项仅含非空字符串 title（最多 100 字）和 body（最多 20000 字）。\n"
+    "4. 仅新作讨论可选填 memory（字符串，最多 500 字，不记未采纳备选）和 follow_up。"
+    "无点选时省略 follow_up。它仅含非空题干 prompt（最多 300 字）和 options 数组"
+    "（2～6 个去空白后非空且互异的字符串，每项最多 120 字）。比较方向用 directions，勿在 reply 重列选项。"
 )
 COMPACT_OUTPUT_RULES = (
-    "\n\n只输出 JSON 对象，首项非空自然回复 reply。"
-    "changes 为下列字段→字符串（各≤10000字），仅写本轮给定或采纳项，保留有效项。"
-    "禁改 locked、填占位，无更新为{}。创作语言用 zh-Hans、zh-Hant、en、ja、ko，目标字数为正整数字符串。"
-    "memory 可选≤500字，只记已定事项、约束、待确认问题。"
-    "点选用 follow_up，prompt≤300字，options 为2～6个非空互异短句（各≤120字），reply 不复列。无点选省略。"
-    "directions≤3项，仅含非空 title、body，无备选用[]。字段：" + "、".join(KEYS)
+    "\n\n只输出 JSON 对象，禁围栏、多余键。首项reply非空≤2万字。\n"
+    f"普通对话只答\n{CHAT_EXAMPLE}\n"
+    f"新作讨论\n{SELECTION_EXAMPLE}\n"
+    "首次发散3方向，选定后深入。directions≤3项，仅含非空title、body。"
+    "点选才加follow_up，prompt≤300、options互异短句2～6条各≤120。memory可选≤500字记决定、约束。\n"
+    "changes限本轮确认未锁项，完整新值用≤万字字符串，保留同字段仍有效内容。"
+    "创作语言zh-Hans/zh-Hant/en/ja/ko，目标字数为正整数字符串。键限" + "、".join(KEYS)
 )
 COMPACT_PROMPT = f"{COMPACT_GUIDANCE}\n\n{COMPACT_PROHIBITED_BEHAVIORS}{COMPACT_OUTPUT_RULES}"
 PROMPT = FULL_GUIDANCE + OUTPUT_RULES
