@@ -168,6 +168,29 @@ def test_invalid_discussion_output(chat):
     assert m.Project.objects.count() == 1
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"reply":"再聊聊","changes":{"题材":"悬疑"}',
+        '{"reply":"好","changes":{"目标字数":100000},"directions":[]}',
+        '{"reply":"好","changes":{"题材":"悬疑"},"directions":["失踪的信"]}',
+    ],
+)
+def test_malformed_reply_preserves_draft_without_retry(chat, monkeypatch, raw):
+    def respond(conn, profile, prompt, delta):
+        chat.calls.append(prompt)
+        return raw, {"prompt_tokens": 5}
+
+    monkeypatch.setattr(provider, "complete", respond)
+    draft = {"题材": "科幻"}
+    task = chat.call("POST", URL, chat.turn | {"draft": draft}, 202)["task_id"]
+    assert tick()
+    result = chat.call("GET", URL + "/" + task)
+    assert result["status"] == "failed" and result["reason"] == "ValidationError"
+    assert result["draft"] == draft and not result["turns"]
+    assert not tick() and len(chat.calls) == len(result["usage"]) == 1
+
+
 def test_draft_is_not_validated_as_a_book_when_sending(chat):
     a = chat
     draft = {"书名": "", "目标字数": "待定", "创作语言": "讨论中"}
@@ -287,6 +310,80 @@ def configure_context(a, window, output):
         },
     )
     a.turn["profile_version"] = updated["lock_version"]
+
+
+@pytest.mark.parametrize("small_window", [False, True])
+def test_discussion_reply_examples_switch_between_chat_and_planning(chat, small_window):
+    if small_window:
+        configure_context(chat, 8192, 4096)
+    prompt = discussions.COMPACT_PROMPT if small_window else discussions.PROMPT
+    assert "普通对话" in prompt and "新作讨论" in prompt
+    examples = [json.loads(line) for line in prompt.splitlines() if line.startswith("{")]
+    questions = ["你好", "新书题材我选悬疑"]
+    if not small_window:
+        questions.extend(["帮我为停钟构思几个方向", None])
+    assert len(examples) == len(questions)
+    casual = examples[0]
+    assert casual == {"reply": casual["reply"], "changes": {}, "directions": []}
+    assert examples[1]["changes"] == {"题材": "悬疑"} and not examples[1]["directions"]
+    if not small_window:
+        assert len(examples[2]["directions"]) == 3 and not examples[2]["changes"]
+        assert examples[3]["follow_up"] and examples[3]["memory"] and examples[3]["changes"]
+
+    # 将提示词里的真实示例交给 Worker，核对已有草案时从闲聊到选定方向再回到闲聊。
+    before = m.Project.objects.count()
+    draft = {"书名": "夜航"}
+    data = chat.turn | {"draft": draft, "locked": ["书名"]}
+    directions = []
+    for question, example in zip([*questions, "谢谢"], [*examples, casual], strict=True):
+        unselected = []
+        if question is None:
+            chosen = next(item for item in directions if item["title"] == "求救")
+            # 与 DiscussionChoices.vue 的方向点选一致，使用上一轮实际返回的标题和正文。
+            question = f"我选{chosen['title']}：{chosen['body']}"
+            unselected = [item["body"] for item in directions if item != chosen]
+        assert list(example)[:3] == ["reply", "changes", "directions"]
+        chat.answer = example
+        task = chat.call("POST", URL, data | {"question": question}, 202)["task_id"]
+        assert tick() and chat.calls[-1]["prompt"] == prompt
+        if unselected:
+            sent = chat.calls[-1]
+            assert sent["question"] == question
+            # 提示词自身带有示例，只核对实际对话数据。
+            payload = encode({k: v for k, v in sent.items() if k != "prompt"})
+            assert all(body not in payload for body in unselected)
+        result = chat.call("GET", URL + "/" + task)
+        assert result["status"] == "completed"
+        draft = draft | example["changes"]
+        assert result["draft"] == draft and result["locked"] == ["书名"]
+        turn = result["turns"][-1]
+        assert turn["reply"] == example["reply"] and turn["directions"] == example["directions"]
+        directions = turn["directions"]
+        assert turn.get("follow_up") == example.get("follow_up") and not result["project_id"]
+        data = chat.turn | {"previous_id": task}
+    assert len(chat.calls) == len(questions) + 1 and m.Project.objects.count() == before
+
+
+@pytest.mark.parametrize("small_window", [False, True])
+def test_partial_change_writes_complete_draft_field(chat, small_window):
+    if small_window:
+        configure_context(chat, 8192, 4096)
+    unchanged = "邮差与修钟师是旧友。"
+    draft = {"人物关系": f"邮差与值夜人是同事。\n{unchanged}"}
+    question = "只把邮差和值夜人的关系改成邻居。"
+    updated = {"人物关系": f"邮差与值夜人是邻居。\n{unchanged}"}
+    chat.answer = {"reply": "两人改为邻居。", "changes": updated, "directions": []}
+    task = chat.call("POST", URL, chat.turn | {"question": question, "draft": draft}, 202)[
+        "task_id"
+    ]
+    assert tick()
+    result = chat.call("GET", URL + "/" + task)
+    assert result["status"] == "completed" and result["draft"] == updated
+    assert len(chat.calls) == 1
+    sent = chat.calls[0]
+    assert sent["draft"] == draft and sent["question"] == question
+    assert sent["prompt"] == (discussions.COMPACT_PROMPT if small_window else discussions.PROMPT)
+    assert "完整新值" in sent["prompt"] and "保留同字段仍有效" in sent["prompt"]
 
 
 @pytest.mark.parametrize("prompt", [discussions.COMPACT_PROMPT, discussions.PROMPT])

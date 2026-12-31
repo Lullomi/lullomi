@@ -859,8 +859,8 @@ test('新书策划对话连续追问、锁定、恢复，作者最终确认才�
   expect(JSON.parse(calls[2]).history).toEqual([
     { question: '谁给海鸟送了信？', reply: '是从谁手里收到的信？' },
   ])
-  expect(JSON.parse(calls[2]).question).toContain('旧信的故事')
-  expect(calls[2]).not.toMatch(/潮汐的故事|不主动发送的简介|仅供核对的书名/)
+  expect(JSON.parse(calls[2]).question).toBe('我选旧信：旧信的故事')
+  expect(calls[2]).not.toMatch(/潮汐的故事|守灯人的故事|不主动发送的简介|仅供核对的书名/)
   expect(JSON.parse(calls[2]).locked).toEqual(['主角与目标'])
   expect(await books()).toHaveLength(0)
   await studyCapture(p, 'discussion-desktop')
