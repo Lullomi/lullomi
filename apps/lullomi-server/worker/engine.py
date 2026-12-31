@@ -40,9 +40,9 @@ def event(t, kind, body=None):
         kind=kind,
         payload_ref=encode(body or {}),
     )
-    # 本地导入没有 StudyRun，不能生成指向分析报告的通知。
+    # 全书分析从来源报告内查看，本地导入也没有独立的通知跳转。
     if kind in ("failed", "completed", "uncertain", "awaiting_confirmation", "stale") and not (
-        t.kind == "study" and t.input_refs.get("local_import")
+        t.kind == "study" and (t.input_refs.get("local_import") or t.input_refs.get("whole_book"))
     ):
         add(m.Notification, owner_id=t.owner_id, task_id=t.id, event_seq=seq)
 
@@ -110,7 +110,9 @@ def submit(
         kind=kind,
         chapter_id=chapter,
         base_revision=rev,
-        author_confirmed_at=now() if kind in ("write", "book_discussion") else None,
+        author_confirmed_at=(
+            now() if kind in ("write", "book_discussion") or params.get("whole_book") else None
+        ),
         flow_version_id=params.get("workflow_version_id"),
         idempotency_key=key,
         request_hash=digest(params),
@@ -176,8 +178,13 @@ def model_access(b, pk):
     """单模型操作用同一次读取生成预览内容和待复核的授权摘要。"""
     permission(b.owner_id, b.project_id)
     c, p = profile(b.owner_id, pk)
-    access = _authorization(b.owner_id, b.project_id, {}, [(c, p)])
+    access = profile_access(b.owner_id, b.project_id, {}, c, p)
     return c, p, access
+
+
+def profile_access(uid, pid, refs, conn, model):
+    """从调用者已读取的单模型快照计算执行授权。"""
+    return _authorization(uid, pid, refs, [(conn, model)])
 
 
 def study_recovery_access(access):
@@ -206,6 +213,9 @@ def _authorization(uid, pid, refs, targets):
     state = binding_versions(uid, pid, refs) if refs.get("binding_snapshot") else []
     for c, p in targets:
         state.append([c.id, c.endpoint_version, c.authorized_version, p.id, runtime_version(p)])
+        if refs.get("whole_book"):
+            # 恢复更早的备份后，目标代次可能和后来确认过的另一地址重复。
+            state.append([c.protocol, c.endpoint])
     if pid:
         state.append(one(m.DataPolicy, owner_id=uid, project_id=pid).lock_version)
     pref = active(m.AuthorPreference, owner_id=uid, feature="external_allowed").first()
@@ -239,6 +249,10 @@ def _authorization(uid, pid, refs, targets):
             ).lock_version
         )
     # 核准范围包含本轮固定提示词。旧 Worker 无法复核新快照，因此会在外发前拒绝。
+    if refs.get("whole_book"):
+        from .whole_book import policy_version
+
+        state.append([refs["whole_book"], policy_version()])
     if "study_prompt" in refs:
         from .study_agent import instructions
 
@@ -257,7 +271,11 @@ def validate(t):
         one(m.FileObject, owner_id=uid, pk=refs["file_id"], status="ready")
         return None
     permission(uid, t.project_id)
-    if t.kind == "study" and t.status not in ("completed", "cancelled"):
+    if (
+        t.kind == "study"
+        and not refs.get("whole_book")
+        and t.status not in ("completed", "cancelled")
+    ):
         require(
             refs.get("study_prompt"),
             409,
@@ -290,6 +308,12 @@ def validate(t):
     )
     if t.kind == "book_discussion":
         require(t.scope == "personal" and t.author_confirmed_at, 409, "invalid_scope")
+        return None
+    if t.kind == "study" and refs.get("whole_book"):
+        from domains.whole_book import validate_source
+
+        require(t.author_confirmed_at, 409, "study_preview_required")
+        validate_source(t)
         return None
     if t.study_id:
         one(m.Study, owner_id=uid, id=t.study_id)
@@ -411,7 +435,11 @@ def mark(t, status, reason=None):
             from domains.studies import import_failed
 
             import_failed(t)
-    elif t.kind == "study" and status in ("paused", "failed", "uncertain", "cancelled"):
+    elif (
+        t.kind == "study"
+        and not t.input_refs.get("whole_book")
+        and status in ("paused", "failed", "uncertain", "cancelled")
+    ):
         from domains.studies import snapshot
 
         # 汇总失败不能让暂停、取消或异常收敛也失败。保留分片供重试。
@@ -603,6 +631,14 @@ def invoke_once(n, prompt, profile_id=None, guard=None):
         if guard:
             guard()
         validate(t)
+        if t.input_refs.get("whole_book"):
+            # validate 复核当前配置。也检查实际交给适配器的那份快照。
+            require(
+                t.input_refs["access_version"]
+                == profile_access(t.owner_id, t.project_id, t.input_refs, conn, p),
+                409,
+                "authorization_changed",
+            )
         stop = getattr(n, "study_stop", None)
         require(stop is None or not stop.is_set(), 409, "study_stopped")
         provider.check_window(conn.protocol, p, prompt, t.input_refs.get("context_chars"))
@@ -639,7 +675,11 @@ def invoke_once(n, prompt, profile_id=None, guard=None):
         require(stop is None or not stop.is_set(), 409, "study_stopped")
         if conn.protocol == "opencode_go":
             output, usage = provider.complete(
-                conn, p, prompt, stream or delta, session_id=str(t.id)
+                conn,
+                p,
+                prompt,
+                stream or delta,
+                session_id=str(call.call_id if t.input_refs.get("whole_book") else t.id),
             )
         else:
             output, usage = provider.complete(conn, p, prompt, stream or delta)
@@ -721,6 +761,10 @@ def execute(n):
         if t.input_refs.get("local_import"):
             return execute_import(n, t)
 
+        if t.input_refs.get("whole_book"):
+            from .whole_book import execute as execute_whole_book
+
+            return execute_whole_book(n, t)
         return execute_study(n, t)
     with actor(SYSTEM):
         refs = t.input_refs

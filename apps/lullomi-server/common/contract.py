@@ -52,6 +52,15 @@ IDEMPOTENT = {
     "control",
 }
 
+NINJA_RESPONSE = {
+    "domains_studies_report_location",
+    "whole_book_action",
+    "whole_book_detail",
+    "whole_book_history",
+    "whole_book_preview",
+    "whole_book_start",
+}
+
 
 class ContractAPI(NinjaAPI):
     def get_openapi_schema(self, *args, **kwargs):
@@ -104,7 +113,13 @@ class ContractAPI(NinjaAPI):
                 if (
                     name in IDEMPOTENT
                     or oid in ("domains_planning_propose", "domains_connections_edit_profile")
-                    or oid in ("replacementCommit", "projectRestoreCommit")
+                    or oid
+                    in (
+                        "replacementCommit",
+                        "projectRestoreCommit",
+                        "whole_book_start",
+                        "whole_book_action",
+                    )
                     or oid.startswith("study_")
                     and method == "post"
                 ):
@@ -183,11 +198,12 @@ class ContractAPI(NinjaAPI):
                 else:
                     if oid in requests:
                         op["requestBody"]["content"]["application/json"]["schema"] = requests[oid]
-                    success["content"] = {
-                        "application/json": {
-                            "schema": {"$ref": "#/components/schemas/" + responses[oid]}
+                    if oid not in NINJA_RESPONSE:
+                        success["content"] = {
+                            "application/json": {
+                                "schema": {"$ref": "#/components/schemas/" + responses[oid]}
+                            }
                         }
-                    }
                 if name in ("write_draft", "read_draft"):
                     success["headers"] = {"ETag": {"schema": {"type": "string"}}}
                 response["default"] = {

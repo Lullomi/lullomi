@@ -14,7 +14,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.sessions.models import Session
 from django.db import DatabaseError, connection, transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils.timezone import now
 
 from common.db import SYSTEM, Problem, active, actor, add, change, encode, require
@@ -295,7 +295,10 @@ def restore(folder):
         discard_incomplete_imports()
         active(m.Outbox, processed_at=None).update(processed_at=now())
         active(m.DataPolicy, external_allowed=True).update(external_allowed=False)
-        active(m.ModelConnection).update(authorized_version=None)
+        # 新授权只能确认新的连接代次，避免备份内的旧外发授权摘要重新生效。
+        active(m.ModelConnection).update(
+            endpoint_version=F("endpoint_version") + 1, authorized_version=None, tested_at=None
+        )
         active(m.BackupManifest, scope="site", verified_at=None).update(
             entries=[{"status": "archived"}]
         )

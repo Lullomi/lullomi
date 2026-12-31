@@ -16,7 +16,7 @@ import {
   Problem,
   type S,
 } from "../../shared/http";
-import { useRoute, useRouter } from "vue-router";
+import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from "vue-router";
 import { follow } from "../../shared/events";
 import { chapterProgress, labels, studyEvents, studyRuns } from "./study";
 import StudyCatalog from "./StudyCatalog.vue";
@@ -24,11 +24,13 @@ import Modal from "../../shared/Modal.vue";
 import StudyLoading from "./StudyLoading.vue";
 import StudyReport from "./StudyReport.vue";
 import StudyRecovery from "./StudyRecovery.vue";
+import WholeBook from "./WholeBook.vue";
 
 const props = defineProps<{
   base: string;
   detail: S["StudyDetail"];
   entry: S["StudyRunInfo"];
+  models: { id: string; title: string }[];
 }>();
 const route = useRoute();
 const router = useRouter();
@@ -38,8 +40,11 @@ const chapter = ref("");
 const showCatalog = ref(false);
 const unavailable = ref("");
 const loadingReport = ref(false);
-const emit = defineEmits<{ updated: [rows: S["StudyRunInfo"][]] }>();
+const emit = defineEmits<{ updated: [rows: S["StudyRunInfo"][]]; newSource: [] }>();
 const reader = ref<InstanceType<typeof StudyReport>>();
+const whole = computed(() => typeof route.query.whole === "string" ? route.query.whole : "");
+const openingWholePreview = ref(false);
+const sourceGeneration = computed(() => report.value?.generation ?? (Number(route.query.generation) || props.entry.report_generation || null));
 function allowLeave() {
   return reader.value?.allowLeave() ?? true;
 }
@@ -280,6 +285,10 @@ let pauseTimer: number | undefined;
 let close: (() => void) | undefined,
   seq = 0;
 let reportSeq = 0;
+let navigationSeq = 0;
+let disposed = false;
+onBeforeRouteLeave(() => { navigationSeq++; });
+onBeforeRouteUpdate(() => { navigationSeq++; });
 const reportError = ref("");
 const sample = shallowRef<S["ReadingProgress"]>(),
   offset = ref(0),
@@ -329,6 +338,8 @@ async function loadReport(
   generation?: number | null,
   key = String(route.query.chapter || ""),
   latestOnly = false,
+  citation?: S["StudyReportLocation"] & { evidence: string },
+  citationIsCurrent?: () => boolean,
 ) {
   const id = ++reportSeq;
   loadingReport.value = true;
@@ -346,28 +357,38 @@ async function loadReport(
     }
     if (generation == null) return false;
     if (key && !names.value.has(key)) key = "";
+    const locating = citation || (
+      !latestOnly && route.query.evidence && key === route.query.chapter &&
+      (!report.value || report.value.generation === generation)
+    );
     const result = await api<S["StudyResults"]>(
       path +
         "/report?generation=" +
         generation +
         (key ? "&chapter_key=" + encodeURIComponent(key) : "") +
-        (props.entry.selected_count > 100 ||
+        (locating || props.entry.selected_count > 100 ||
         (state.value?.items.length ?? 0) > 100
           ? "&overview=true"
           : ""),
     );
-    if (reportSeq !== id) return;
+    if (reportSeq !== id || (citationIsCurrent && !citationIsCurrent())) return;
     if (
-      latestOnly || key !== (route.query.chapter || "") ||
+      citation || latestOnly || key !== (route.query.chapter || "") ||
       (report.value && generation !== report.value.generation)
     ) {
-      await router.replace({
+      const target = router.resolve({
         query: {
           ...route.query,
           chapter: key || undefined,
           generation: String(generation),
+          whole: citation ? undefined : route.query.whole,
+          dimension: citation?.dimension,
+          position: citation ? String(citation.position) : undefined,
+          evidence: citation?.evidence,
         },
       });
+      const failure = await router.replace(target);
+      if (citation && (failure || route.fullPath !== target.fullPath)) return;
     }
     if (reportSeq !== id) return;
     chapter.value = key;
@@ -407,7 +428,11 @@ async function refresh(id: number, checkingPause = false) {
     }
     install(snapshot);
     error.value = "";
-    if (running.value) return true;
+    if (running.value) {
+      if (!report.value && Number(route.query.generation) > 0)
+        void loadReport(undefined, chapter.value);
+      return true;
+    }
     if (["paused", "uncertain"].includes(snapshot.status))
       schedulePauseCheck(id, snapshot.awaiting_response);
     if (samePause || newerProgress.value) return false;
@@ -457,6 +482,37 @@ function showLatest() {
     unavailable.value = "";
     showCatalog.value = false;
   });
+}
+async function switchReport(key?: string, start = false) {
+  if (!whole.value && (busy.value || loadingReport.value || !allowLeave())) return false;
+  if ((key ?? "") === whole.value) return true;
+  openingWholePreview.value = start;
+  const failure = await router.replace({
+    query: { ...route.query, whole: key, generation: sourceGeneration.value ?? undefined },
+  });
+  return !failure;
+}
+function cite(generation: number, reference: S["WholeBookCitation"]) {
+  run(async () => {
+    const origin = route.fullPath;
+    const navigation = navigationSeq;
+    const current = () => !disposed && navigation === navigationSeq && route.fullPath === origin;
+    const location = await api<S["StudyReportLocation"]>(
+      path + "/report/locations/" + reference.evidence_id + "?generation=" + generation,
+    );
+    if (!current()) return;
+    unavailable.value = "";
+    showCatalog.value = false;
+    await loadReport(generation, location.chapter_key, false, { ...location, evidence: reference.evidence_id }, current);
+  });
+}
+async function reviewSource() {
+  if (!(await switchReport())) return;
+  if (recovery.value) reviewing.value = true;
+  else showLatest();
+}
+async function latestSource() {
+  if (await switchReport()) showLatest();
 }
 function choose(ch?: ReturnType<typeof chapterProgress>[number]) {
   if (busy.value) return;
@@ -552,6 +608,7 @@ function act(action: string, review?: S["StudyReconcile"]) {
 }
 onMounted(() => run(monitor));
 onBeforeUnmount(() => {
+  disposed = true;
   clearTimeout(pauseTimer);
   seq++;
   reportSeq++;
@@ -565,6 +622,28 @@ onBeforeUnmount(() => {
     <button :disabled="busy" @click="reload">重新读取</button>
   </p>
   <template v-if="state">
+    <nav v-if="sourceGeneration || whole" class="tabs" aria-label="报告类型">
+      <button :class="{ active: !whole }" :aria-pressed="!whole" @click="switchReport()">逐章报告</button>
+      <button :class="{ active: !!whole }" :aria-pressed="!!whole" @click="switchReport(whole || 'latest')">全书分析</button>
+      <button v-if="!whole && sourceGeneration" class="right" :disabled="busy || loadingReport" @click="switchReport('latest', true)">生成全书分析</button>
+    </nav>
+    <WholeBook
+      v-if="whole"
+      :path="path"
+      :task="whole"
+      :open-on-mount="openingWholePreview"
+      :source-generation="sourceGeneration"
+      :models="models"
+      :can-review="!!recovery || !!primary"
+      :can-use-latest="historical || newerProgress"
+      :can-start-source="detail.source_available"
+      @select="switchReport"
+      @cite="cite"
+      @review-source="reviewSource"
+      @latest-source="latestSource"
+      @new-source="emit('newSource')"
+    />
+    <template v-else>
     <section
       v-if="!focused"
       class="card task"
@@ -881,7 +960,7 @@ onBeforeUnmount(() => {
         <StudyReport
           ref="reader"
           v-if="report"
-          :key="report.id + chapter"
+          :key="report.id + chapter + (route.query.evidence || '')"
           :chapter="chapter"
           :path="path"
           :detail="detail"
@@ -905,6 +984,7 @@ onBeforeUnmount(() => {
         </template>
       </div>
     </div>
+    </template>
   </template>
   <p v-else-if="!error" class="loading">
     <StudyLoading role="status">正在读取拆书进度…</StudyLoading>

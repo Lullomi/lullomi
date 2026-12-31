@@ -2182,6 +2182,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/studies/{study_id}/runs/{run_id}/report/locations/{evidence_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Report Location */
+        get: operations["domains_studies_report_location"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/studies/{study_id}/runs/{run_id}/report": {
         parameters: {
             query?: never;
@@ -2385,6 +2402,75 @@ export interface paths {
         put?: never;
         /** Action */
         post: operations["study_retry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** History */
+        get: operations["whole_book_history"];
+        put?: never;
+        /** Start */
+        post: operations["whole_book_start"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Preview */
+        post: operations["whole_book_preview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Detail */
+        get: operations["whole_book_detail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book/{task_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Action */
+        post: operations["whole_book_action"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5166,6 +5252,18 @@ export interface components {
             /** Confirmed Repeat Cost */
             confirmed_repeat_cost?: boolean | null;
         };
+        /** StudyReportLocation */
+        StudyReportLocation: {
+            /**
+             * Chapter Key
+             * Format: uuid
+             */
+            chapter_key: string;
+            /** Dimension */
+            dimension: string;
+            /** Position */
+            position: number;
+        };
         /** Note */
         Note: {
             /**
@@ -5204,6 +5302,315 @@ export interface components {
         Control: {
             /** Expected Generation */
             expected_generation: number;
+        };
+        /** WholeBookHistory */
+        WholeBookHistory: {
+            /** Items */
+            items: components["schemas"]["WholeBookJob"][];
+            /** Next Cursor */
+            next_cursor: number | null;
+        };
+        /** WholeBookJob */
+        WholeBookJob: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Status */
+            status: string;
+            /** Generation */
+            generation: number;
+            /** Version */
+            version: number;
+            /**
+             * Source Report Id
+             * Format: uuid
+             */
+            source_report_id: string;
+            /** Source Generation */
+            source_generation: number;
+            /** Source Version */
+            source_version: number;
+            /**
+             * Source Version Id
+             * Format: uuid
+             */
+            source_version_id: string;
+            /** Model Name */
+            model_name: string;
+            /** Queue Reason */
+            queue_reason: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** WholeBookConfirmIn */
+        WholeBookConfirmIn: {
+            /** Preview Id */
+            preview_id: string;
+        };
+        /** WholeBookCoverage */
+        WholeBookCoverage: {
+            /** Total Chapters */
+            total_chapters: number;
+            /** Covered Chapters */
+            covered_chapters: number;
+            /** Completed Parts */
+            completed_parts: number;
+            /** Gaps */
+            gaps: components["schemas"]["WholeBookGap"][];
+        };
+        /** WholeBookGap */
+        WholeBookGap: {
+            /**
+             * Chapter Key
+             * Format: uuid
+             */
+            chapter_key: string;
+            /** Title */
+            title: string;
+            /** Ordinal */
+            ordinal: number;
+            /** Part No */
+            part_no: number | null;
+            /** Status */
+            status: string;
+        };
+        /** WholeBookPreview */
+        WholeBookPreview: {
+            /** Eligible */
+            eligible: boolean;
+            /** Reason */
+            reason: string | null;
+            /** Preview Id */
+            preview_id: string | null;
+            /**
+             * Source Report Id
+             * Format: uuid
+             */
+            source_report_id: string;
+            /** Source Generation */
+            source_generation: number;
+            /** Source Version */
+            source_version: number;
+            /**
+             * Source Version Id
+             * Format: uuid
+             */
+            source_version_id: string;
+            /** Version */
+            version: number;
+            coverage: components["schemas"]["WholeBookCoverage"];
+            /** Dimensions */
+            dimensions: string[];
+            /** Model Name */
+            model_name: string;
+            pricing: components["schemas"]["WholeBookPricing"];
+            /** Service Host */
+            service_host: string | null;
+            /** Segment Count */
+            segment_count: number;
+            /** Planned Calls */
+            planned_calls: number;
+        };
+        /** WholeBookPricing */
+        WholeBookPricing: {
+            /**
+             * Basis
+             * @enum {string}
+             */
+            basis: "unknown" | "configured";
+            /** Input Price */
+            input_price: string | null;
+            /** Output Price */
+            output_price: string | null;
+            /** Currency */
+            currency: string | null;
+        };
+        /** WholeBookPreviewIn */
+        WholeBookPreviewIn: {
+            /** Source Generation */
+            source_generation: number;
+            /**
+             * Model Profile Id
+             * Format: uuid
+             */
+            model_profile_id: string;
+            /**
+             * New Version
+             * @default false
+             */
+            new_version: boolean;
+        };
+        /** WholeBookCall */
+        WholeBookCall: {
+            /**
+             * Call Id
+             * Format: uuid
+             */
+            call_id: string;
+            /** Status */
+            status: string;
+            /** Model Name */
+            model_name: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** WholeBookCitation */
+        WholeBookCitation: {
+            /**
+             * Evidence Id
+             * Format: uuid
+             */
+            evidence_id: string;
+            /**
+             * Finding Id
+             * Format: uuid
+             */
+            finding_id: string;
+            /**
+             * Chapter Key
+             * Format: uuid
+             */
+            chapter_key: string;
+            /** Ordinal */
+            ordinal: number;
+            /** Title */
+            title: string;
+        };
+        /** WholeBookClue */
+        WholeBookClue: {
+            /** Description */
+            description: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "paired" | "open";
+            /** References */
+            references: components["schemas"]["WholeBookCitation"][];
+        };
+        /** WholeBookConclusion */
+        WholeBookConclusion: {
+            /** Dimension */
+            dimension: string;
+            /** Change */
+            change: string | null;
+            /** Method */
+            method: string | null;
+            /** Insufficient */
+            insufficient: boolean;
+            /** References */
+            references: components["schemas"]["WholeBookCitation"][];
+        };
+        /** WholeBookDetail */
+        WholeBookDetail: {
+            /**
+             * Task Id
+             * Format: uuid
+             */
+            task_id: string;
+            /** Status */
+            status: string;
+            /** Generation */
+            generation: number;
+            /** Version */
+            version: number;
+            /**
+             * Source Report Id
+             * Format: uuid
+             */
+            source_report_id: string;
+            /** Source Generation */
+            source_generation: number;
+            /** Source Version */
+            source_version: number;
+            /**
+             * Source Version Id
+             * Format: uuid
+             */
+            source_version_id: string;
+            /** Model Name */
+            model_name: string;
+            /** Queue Reason */
+            queue_reason: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            coverage: components["schemas"]["WholeBookCoverage"];
+            /** Dimensions */
+            dimensions: string[];
+            progress: components["schemas"]["WholeBookProgress"];
+            recovery: components["schemas"]["WholeBookRecovery"] | null;
+            /** Allowed Actions */
+            allowed_actions: string[];
+            report: components["schemas"]["WholeBookReport"] | null;
+        };
+        /** WholeBookProgress */
+        WholeBookProgress: {
+            /**
+             * Phase
+             * @enum {string}
+             */
+            phase: "preparing" | "segment" | "synthesis" | "completed";
+            /** Segments Completed */
+            segments_completed: number;
+            /** Segments Total */
+            segments_total: number;
+            /** Synthesis Completed */
+            synthesis_completed: number;
+            /** Planned Calls */
+            planned_calls: number;
+            /** Stage */
+            stage: string | null;
+        };
+        /** WholeBookRecovery */
+        WholeBookRecovery: {
+            /** Review Id */
+            review_id: string;
+            /** Stage */
+            stage: string | null;
+            /** Service Host */
+            service_host: string | null;
+            /** Repeat Cost */
+            repeat_cost: boolean;
+            call: components["schemas"]["WholeBookCall"] | null;
+        };
+        /** WholeBookReport */
+        WholeBookReport: {
+            /** Overview */
+            overview: string | null;
+            /** Overview References */
+            overview_references: components["schemas"]["WholeBookCitation"][];
+            /** Findings */
+            findings: components["schemas"]["WholeBookConclusion"][];
+            /** Clues */
+            clues: components["schemas"]["WholeBookClue"][];
+        };
+        /** WholeBookActionIn */
+        WholeBookActionIn: {
+            /** Expected Generation */
+            expected_generation: number;
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "retry" | "cancel";
+            /** Review Id */
+            review_id?: string | null;
+            /**
+             * Confirmed Repeat Cost
+             * @default false
+             */
+            confirmed_repeat_cost: boolean;
         };
         /** BatchReview */
         BatchReview: {
@@ -14313,6 +14720,41 @@ export interface operations {
             };
         };
     };
+    domains_studies_report_location: {
+        parameters: {
+            query: {
+                generation: number;
+            };
+            header?: never;
+            path: {
+                study_id: string;
+                run_id: string;
+                evidence_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StudyReportLocation"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     domains_studies_report: {
         parameters: {
             query?: {
@@ -14812,6 +15254,191 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskSnapshot"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    whole_book_history: {
+        parameters: {
+            query?: {
+                cursor?: number;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                study_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WholeBookHistory"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    whole_book_start: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRFToken": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                study_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WholeBookConfirmIn"];
+            };
+        };
+        responses: {
+            /** @description Accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WholeBookJob"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    whole_book_preview: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRFToken": string;
+            };
+            path: {
+                study_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WholeBookPreviewIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WholeBookPreview"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    whole_book_detail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                study_id: string;
+                run_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WholeBookDetail"];
+                };
+            };
+            /** @description 业务错误 */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    whole_book_action: {
+        parameters: {
+            query?: never;
+            header: {
+                "X-CSRFToken": string;
+                "Idempotency-Key": string;
+            };
+            path: {
+                study_id: string;
+                run_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WholeBookActionIn"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WholeBookJob"];
                 };
             };
             /** @description 业务错误 */

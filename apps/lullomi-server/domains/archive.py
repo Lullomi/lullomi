@@ -59,6 +59,7 @@ STUDY = {
     m.StudyFinding: "version_id run_id report_id dimension kind claim exercise",
     m.StudyEvidence: "version_id run_id finding_id chapter_key part_no paragraph_id range_start range_end quote checksum",
 }
+STUDY_QUOTE_LIMIT = 120
 
 
 class Container(Input):
@@ -214,6 +215,15 @@ def pack(uid, project_id=None, include=False, include_books=True, include_librar
                 if hasattr(model, "run_id"):
                     qs = qs.filter(run_id__in=runs)
             rows = list(qs.values("id", *cols.split()))
+            # 恢复自旧包的运行可能已丢失引文尾部，重新导出不能把它标为完整。
+            archived_runs = set()
+            if model == m.StudyReport and include:
+                archived = active(m.Task, owner_id=uid, input_refs__archived=True)
+                archived_runs = set(
+                    active(m.StudyRun, **where, task_id__in=archived.values("id")).values_list(
+                        "id", flat=True
+                    )
+                )
             for row in rows:
                 if schema is LIBRARY and "definition" in row:
                     sanitize_definition(model, row["definition"])
@@ -221,8 +231,15 @@ def pack(uid, project_id=None, include=False, include_books=True, include_librar
                     row.update(file_id=None, source_status="missing")
                 if model == m.StudyChapter and not include:
                     row["text_ref"] = None
-                if model == m.StudyEvidence:
-                    row["quote"] = row["quote"][:120]
+                if model == m.StudyReport and isinstance(row["coverage"], dict):
+                    coverage = row["coverage"]
+                    if not include:
+                        coverage.pop("clue_terms", None)
+                        coverage.pop("full_evidence_quotes", None)
+                    elif row["run_id"] not in archived_runs:
+                        coverage["full_evidence_quotes"] = True
+                if model == m.StudyEvidence and not include:
+                    row["quote"] = row["quote"][:STUDY_QUOTE_LIMIT]
                     row["range_end"] = row["range_start"] + len(row["quote"])
                     row["checksum"] = digest(row["quote"])
                 attach(row.get("file_id"))
@@ -415,12 +432,29 @@ def verify(raw):
                             coverage = row["coverage"]
                             if isinstance(coverage, dict):
                                 require(
-                                    set(coverage) - {"statistics"}
+                                    set(coverage)
+                                    - {"statistics", "clue_terms", "full_evidence_quotes"}
                                     == {"chapters", "completed_parts", "gaps"}
                                     and type(coverage["completed_parts"]) is int
                                     and coverage["completed_parts"] > 0
                                     and isinstance(coverage["gaps"], list)
                                 )
+                                if "full_evidence_quotes" in coverage:
+                                    require(coverage["full_evidence_quotes"] is True)
+                                if "clue_terms" in coverage:
+                                    terms = coverage["clue_terms"]
+                                    require(
+                                        isinstance(terms, list)
+                                        and all(
+                                            isinstance(term, str)
+                                            and 2 <= len(term) <= 32
+                                            and term.strip() == term
+                                            and term.isprintable()
+                                            and any(c.isalnum() for c in term)
+                                            for term in terms
+                                        )
+                                        and len(terms) == len(set(terms))
+                                    )
                                 if "statistics" in coverage:
                                     stats = coverage["statistics"]
                                     require(
@@ -527,13 +561,8 @@ def install(uid, pkg):
                                 value = [str(keys[x]) for x in value]
                             else:
                                 value = {
+                                    **value,
                                     "chapters": [str(keys[x]) for x in value["chapters"]],
-                                    "completed_parts": value["completed_parts"],
-                                    **(
-                                        {"statistics": value["statistics"]}
-                                        if "statistics" in value
-                                        else {}
-                                    ),
                                     "gaps": [
                                         {
                                             "chapter_key": str(keys[g["chapter_key"]]),

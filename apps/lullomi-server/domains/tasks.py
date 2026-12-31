@@ -4,8 +4,9 @@ from typing import Literal
 from uuid import UUID
 
 from asgiref.sync import sync_to_async
-from django.db.models import Exists, OuterRef, Q, Subquery
-from django.db.models.functions import Coalesce
+from django.db.models import Exists, OuterRef, Q, Subquery, TextField
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Cast, Coalesce
 from django.http import StreamingHttpResponse
 from django.utils.timezone import now
 from ninja import Status
@@ -464,6 +465,8 @@ def apply_suggestion(request, project_id: UUID, branch_id: UUID, suggestion_id: 
 
 @api.get("/me/running-tasks")
 def running_tasks(request, expected_author_id: UUID):
+    from .whole_book import FORMAT
+
     uid = request.user.id
     # 其他标签的登录可能先更新 Cookie，再向旧工作区广播账号变化。
     require(uid == expected_author_id, 409, "session_changed")
@@ -482,11 +485,15 @@ def running_tasks(request, expected_author_id: UUID):
         Q(volume_id=None) | Exists(volumes), Exists(heads)
     )
     study = active(m.Study, owner_id=uid, pk=OuterRef("study_id"))
-    runs = active(m.StudyRun, owner_id=uid, study_id=OuterRef("study_id"), task_id=OuterRef("pk"))
+    runs = active(m.StudyRun, owner_id=uid, study_id=OuterRef("study_id"))
+    whole_sources = runs.alias(run_key=Cast("pk", output_field=TextField())).filter(
+        run_key=OuterRef("source_run_key")
+    )
 
     # 同一条查询核对可见性并只投影标题，不取任务输入、正文或模型输出。
     rows = (
         active(m.Task, owner_id=uid, status="running")
+        .alias(source_run_key=KeyTextTransform("run_id", "input_refs"))
         .annotate(
             source_title=Coalesce(
                 Subquery(project.values("title")), Subquery(study.values("title"))
@@ -497,7 +504,11 @@ def running_tasks(request, expected_author_id: UUID):
             Q(scope="project", source_title__isnull=False)
             & Exists(branches)
             & (Q(chapter_id=None) | Q(chapter_title__isnull=False))
-            | Q(scope="study", source_title__isnull=False) & Exists(runs)
+            | Q(scope="study", source_title__isnull=False)
+            & (
+                Exists(runs.filter(task_id=OuterRef("pk")))
+                | Q(kind="study", input_refs__whole_book=FORMAT) & Exists(whole_sources)
+            )
             | Q(scope="personal", kind="book_discussion") & ~Q(input_refs__has_key="history_only")
         )
         .order_by("-updated_at", "id")

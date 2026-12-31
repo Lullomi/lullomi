@@ -13,7 +13,8 @@ class StudyStream:
         self.characters = 0
         self.started = self.checked = self.renewed = monotonic()
         self.next_update = 0
-        self.part = node.study_part
+        self.stage = getattr(node, "whole_book_stage", None)
+        self.part = {"stage": self.stage} if self.stage else node.study_part
 
     def before_send(self):
         # 只有已经发出的请求可以在暂停后收尾，发送前必须持有运行中的有效租约。
@@ -34,7 +35,9 @@ class StudyStream:
                 if task.status == "running":
                     engine.validate(task)
                     engine.event(
-                        task, "study_part_receiving", self.part | {"characters": self.characters}
+                        task,
+                        "whole_book_stage_receiving" if self.stage else "study_part_receiving",
+                        self.part | {"characters": self.characters},
                     )
             self.checked = monotonic()
             self.next_update = self.checked + 2
