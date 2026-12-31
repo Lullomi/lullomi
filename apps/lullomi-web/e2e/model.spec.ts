@@ -15,6 +15,7 @@ let heldStream: Promise<void> | undefined
 let analysisAttempt=0
 let closedStreams=0
 let continuePlanning: (() => void) | undefined
+let loseWholeBook = false
 const server=createServer(async(req,res)=>{
  let raw='';req.setEncoding('utf8');for await(const chunk of req)raw+=chunk
  const body=JSON.parse(raw)
@@ -34,7 +35,23 @@ const server=createServer(async(req,res)=>{
    system.content.includes('## 19.3 留出样本验证') && system.content.includes('# 二十七、最终执行准则')
  }
  let answer='暮色入港。\n灯火次第亮起。'
- if(analysisAttempt && input.kinds){
+ if(input.stage && Array.isArray(input.entries)) {
+  if (input.stage === 'synthesis' && loseWholeBook) {
+   loseWholeBook = false
+   res.writeHead(200, {'Content-Type':'text/event-stream'})
+   res.write('data: ' + JSON.stringify({choices: [{delta: {content: '{'}}]}) + '\n\n')
+   res.socket?.destroy()
+   return
+  }
+  const entries = input.entries as { clue?: string; references: string[] }[]
+  const refs = [...new Set(entries.filter(e => e.clue === 'paired').flatMap(e => e.references))]
+  const references = refs.length ? refs : [...new Set(entries.flatMap(e => e.references))].slice(0, 6)
+  answer = JSON.stringify({
+   overview: '铜钱连接两卷。', overview_references: references,
+   findings: [{dimension:'伏笔与回收', change:'信物后来打开暗格。', method:'通过两次出现照应。', references}],
+  })
+ }
+ else if(analysisAttempt && input.kinds){
   analysisAttempt++
   if(analysisAttempt===3){res.writeHead(429).end();return}
   answer=JSON.stringify([{body:'雾中有人敲钟',quote:'不在正文里的话'}])
@@ -109,10 +126,10 @@ const server=createServer(async(req,res)=>{
  }
  else if(input.prefix)answer='远处传来钟声。'
  else if(input.dimensions && input.text?.includes('缺角铜钱')){
-  const first=input.chapter===1
+  const first=input.chapter===1 || input.text.includes('藏起缺角铜钱')
   answer=JSON.stringify([
    {dimension:'情节结构',claim:first?'藏起信物':'打开暗格',kind:'observation',quote:input.text},
-   {dimension:'伏笔与回收',claim:first?'铜钱初现':'缺口吻合',kind:'observation',quote:input.text,role:first?'setup':'payoff',clue:'缺角铜钱'}
+   {dimension:'伏笔与回收',claim:first?'缺角铜钱初现':'缺角铜钱的缺口吻合',kind:'observation',quote:input.text,role:first?'setup':'payoff',clue:'缺角铜钱'}
   ])
  }
  else if (input.task === 'study' && input.text === '雾薄。白帆靠岸。' && calls.length === 2) answer = '[]'
@@ -2156,4 +2173,124 @@ test('拆书大文件由独立 Worker 解析，仅并发发送确认的两章', 
       .map((c) => JSON.parse(c).chapter)
       .sort(),
   ).toEqual([1, 2])
+})
+
+test('全书分析确认、失联恢复和跨卷出处', async ({ page: p }) => {
+  test.setTimeout(75000)
+  loseWholeBook = true
+  try {
+    await p.goto('/study')
+    await p.locator('input[type=file]').setInputFiles({
+      ...source,
+      buffer: Buffer.from([
+        '第一卷 雨港', '第一章 远航', '藏起缺角铜钱。',
+        '第二卷 雾岸', '第二章 靠岸', '缺角铜钱打开暗格。',
+      ].join('\n')),
+    })
+    await button(p, '预览拆书范围').click()
+    await button(p, '确认并开始拆书').click()
+    await expect(p.getByRole('heading', {name: '拆书报告'})).toBeVisible({timeout: 15000})
+    const chapterCalls = calls.length
+    await button(p, '全书分析').click()
+    await expect(p.getByText('还没有全书分析。', {exact: false})).toBeVisible()
+    await p.reload()
+    await expect(p.getByText('还没有全书分析。', {exact: false})).toBeVisible()
+    await button(p, '逐章报告').click()
+    await button(p, '生成全书分析').click()
+    await button(p, '核对覆盖和费用').click()
+    const dialog = p.getByRole('dialog', {name: '生成全书分析'})
+    await expect(dialog).toContainText('2 / 2 章')
+    await expect(dialog).toContainText('价格未知')
+    expect(calls).toHaveLength(chapterCalls)
+    await button(p, '确认并生成').dblclick()
+    await expect(button(p, '核对并恢复')).toBeVisible({timeout: 15000})
+    expect(calls).toHaveLength(chapterCalls + 3)
+    await p.reload()
+    await button(p, '核对并恢复').click()
+    await expect(button(p, '确认恢复')).toBeDisabled()
+    expect(calls).toHaveLength(chapterCalls + 3)
+    await p.getByLabel(/确认重试可能重复计费/).check()
+    await button(p, '确认恢复').click()
+    await expect(p.getByText('铜钱连接两卷。')).toBeVisible({timeout: 15000})
+    expect(calls).toHaveLength(chapterCalls + 4)
+    for (const prompt of calls.slice(chapterCalls)) {
+      expect(prompt).not.toContain('缺角铜钱')
+      expect(prompt).not.toContain('藏起缺角铜钱。')
+      expect(prompt).not.toContain('缺角铜钱打开暗格。')
+    }
+    const wholeURL = p.url()
+    const sourceRun = new URL(wholeURL).searchParams.get('run')!
+    const overview = p.getByRole('heading', {name: '全书总览'}).locator('..')
+    await expect(overview.getByRole('button', {name: '第一章 远航'})).toBeVisible()
+    await overview.getByRole('button', {name: '第二章 靠岸'}).click()
+    await expect(p.locator('mark')).toHaveText('缺角铜钱打开暗格。')
+    await p.reload()
+    await expect(p.locator('mark')).toHaveText('缺角铜钱打开暗格。')
+    await button(p, '摘成笔记').click()
+    await p.getByLabel('摘编写法').fill('前卷保留信物，后卷交代用途。')
+    await button(p, '保存笔记').click()
+    await expect(p.getByText('已保存为私有笔记')).toBeVisible()
+    expect(calls).toHaveLength(chapterCalls + 4)
+
+    await button(p, '新建分析').click()
+    await p.getByLabel('手动选章').check()
+    await p.getByLabel(/远航/).check()
+    await button(p, '预览拆书范围').click()
+    await button(p, '确认并开始拆书').click()
+    await expect(p.getByRole('heading', {name: '拆书报告'})).toBeVisible({timeout: 15000})
+    const otherRun = new URL(p.url()).searchParams.get('run')
+    expect(otherRun).toBeTruthy()
+    expect(otherRun).not.toBe(sourceRun)
+    const totalCalls = calls.length
+
+    for (const delayed of ['location', 'report']) {
+      await p.goto(wholeURL)
+      // Hold only the old run's citation request, leaving the new reader on the live API.
+      const matches = (url: URL) => url.pathname.includes('/runs/' + sourceRun + '/report') && (
+        delayed === 'location' ? url.pathname.includes('/locations/') :
+          url.pathname.endsWith('/report') && url.searchParams.has('chapter_key') &&
+            url.searchParams.get('overview') === 'true'
+      )
+      let release!: () => void
+      let requested!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const intercepted = new Promise<void>(resolve => { requested = resolve })
+      await p.route(matches, async (route) => {
+        const response = await route.fetch()
+        requested()
+        await gate
+        await route.fulfill({response})
+      })
+      try {
+        await overview.getByRole('button', {name: '第二章 靠岸'}).click()
+        await intercepted
+        await button(p, '历次报告').click()
+        await p.getByRole('button', {name: /选章报告/}).click()
+        await expect(p.getByRole('heading', {name: '拆书报告'})).toBeVisible()
+        expect(new URL(p.url()).searchParams.get('run')).toBe(otherRun)
+        await p.getByRole('button', {name: /原文对读 1$/}).first().click()
+        await expect(p.locator('mark')).toHaveText('藏起缺角铜钱。')
+        await button(p, '摘成笔记').click()
+        const draft = p.getByLabel('摘编写法')
+        const text = '新报告中的未保存摘编 · ' + delayed
+        await draft.fill(text)
+        const url = p.url()
+        const response = p.waitForResponse(res => matches(new URL(res.url())))
+        release()
+        await (await response).finished()
+        await p.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+        await expect(p).toHaveURL(url)
+        await expect(p.locator('mark')).toHaveText('藏起缺角铜钱。')
+        await expect(draft).toHaveValue(text)
+        await button(p, '保存笔记').click()
+        await expect(p.getByText('已保存为私有笔记')).toBeVisible()
+      } finally {
+        release()
+        await p.unroute(matches)
+      }
+    }
+    expect(calls).toHaveLength(totalCalls)
+  } finally {
+    loseWholeBook = false
+  }
 })

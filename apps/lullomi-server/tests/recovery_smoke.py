@@ -10,6 +10,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+MODEL_ENDPOINT = "http://127.0.0.1:18647/v1"
+
 
 def command(*args, env=None):
     return subprocess.run(
@@ -27,10 +29,13 @@ def setup():
 def seed():
     setup()
     from django.core.files.uploadedfile import SimpleUploadedFile
+    from pytest import MonkeyPatch
 
+    from adapters import provider
     from domains.maintenance import backup
     from tests.conftest import Author
-    from worker.engine import claim
+    from tests.test_whole_book import answer, book, preview
+    from worker.engine import claim, tick
 
     a = Author("restore_fixture").book()
     a.call(
@@ -42,13 +47,30 @@ def seed():
     profile = a.call(
         "POST",
         "/connections",
-        {"name": "模拟", "model_name": "fixture", "endpoint": "https://example.invalid/v1"},
+        {"name": "模拟", "model_name": "fixture", "endpoint": MODEL_ENDPOINT},
         201,
     )["model_profile_id"]
     a.call("PATCH", a.p, {"external_allowed": True})
     d = a.call("GET", a.c + "/draft")
     d = a.call("PUT", a.c + "/draft", {"plain_text": "潮声入夜。"}, etag=d["etag"])
-    a.call("POST", a.c + "/finalizations", {"revision_id": d["revision_id"]}, etag=d["etag"])
+    final = a.call(
+        "POST", a.c + "/finalizations", {"revision_id": d["revision_id"]}, etag=d["etag"]
+    )
+    assert final["extraction_task_id"] is None
+    a.profile = profile
+    with MonkeyPatch.context() as mock:
+        path = book(a, mock) + "/whole-book"
+        mock.setattr(
+            provider,
+            "complete",
+            lambda conn, model, prompt, delta: (
+                json.dumps(answer(json.loads(prompt.messages[1]["content"]))),
+                {},
+            ),
+        )
+        old = a.call("POST", path, {"preview_id": preview(a, path)["preview_id"]}, 202)
+        assert tick()
+        assert a.call("GET", path + "/" + old["task_id"])["report"]["overview_references"]
     for _ in range(2):
         a.call(
             "POST",
@@ -63,6 +85,7 @@ def seed():
             202,
         )
     assert claim() is not None
+    a.call("POST", path, {"preview_id": preview(a, path, new_version=True)["preview_id"]}, 202)
     key = backup(daily=True)
     assert key and not backup(daily=True)
     print(key)
@@ -72,22 +95,73 @@ def validate():
     setup()
     from django.contrib.sessions.models import Session
     from django.test import Client
+    from pytest import MonkeyPatch
 
+    from adapters import provider
     from domains import models as m
     from domains.files import read
     from tests.conftest import Author
+    from tests.test_whole_book import answer, preview
     from worker.engine import tick
 
     assert not Session.objects.exists()
     assert not m.DataPolicy.objects.filter(external_allowed=True).exists()
     assert not m.ModelConnection.objects.exclude(authorized_version=None).exists()
-    assert sorted(m.Task.objects.values_list("status", flat=True)) == ["paused", "uncertain"]
-    assert not tick() and not m.ModelCall.objects.exists()
-    assert read(m.FileObject.objects.get()) == "合成附件".encode()
+    assert sorted(m.Task.objects.values_list("status", flat=True)) == [
+        "completed",
+        "completed",
+        "paused",
+        "paused",
+        "uncertain",
+    ]
+    calls = m.ModelCall.objects.count()
+    assert calls == 5 and not tick() and m.ModelCall.objects.count() == calls
+    assert "合成附件".encode() in [read(file) for file in m.FileObject.objects.all()]
     a = Author.__new__(Author)
     a.client = Client(enforce_csrf_checks=True)
     a.call("GET", "/auth/csrf")
     a.call("POST", "/auth/login", {"username": "restore_fixture", "password": "Lullomi-demo-2026!"})
+    task = m.Task.objects.get(input_refs__has_key="whole_book", status="paused")
+    old = m.Task.objects.get(input_refs__has_key="whole_book", status="completed")
+    path = f"/studies/{task.study_id}/runs/{task.input_refs['run_id']}/whole-book"
+    job = path + f"/{task.id}"
+    old_job = path + f"/{old.id}"
+    assert a.call("GET", job)["allowed_actions"] == ["cancel"]
+    assert a.call("GET", old_job, status=403)["code"] == "authorization_required"
+    c = m.ModelConnection.objects.get()
+    a.call(
+        "POST",
+        f"/connections/{c.id}/authorize",
+        {
+            "endpoint": c.endpoint,
+            "endpoint_version": c.endpoint_version,
+        },
+    )
+    assert a.call("GET", old_job, status=409)["code"] == "authorization_changed"
+    assert a.call("GET", path.removesuffix("/whole-book") + "/report")["generation"] == 1
+    a.profile = task.input_refs["model_profile_id"]
+    assert preview(a, path, new_version=True)["reason"] == "analysis_in_progress"
+    cancel = {"action": "cancel", "expected_generation": task.generation}
+    assert a.call("POST", job + "/actions", cancel)["status"] == "cancelled"
+    assert not tick() and m.ModelCall.objects.count() == calls
+    plan = preview(a, path, new_version=True)
+    new = a.call("POST", path, {"preview_id": plan["preview_id"]}, 202)
+    assert new["source_report_id"] == task.input_refs["source_report_id"]
+    assert new["version"] == 3 and new["status"] == "queued"
+    assert m.ModelCall.objects.count() == calls
+    with MonkeyPatch.context() as mock:
+        mock.setattr(
+            provider,
+            "complete",
+            lambda conn, model, prompt, delta: (
+                json.dumps(answer(json.loads(prompt.messages[1]["content"]))),
+                {},
+            ),
+        )
+        assert tick()
+    assert a.call("GET", path + "/" + new["task_id"])["report"]["overview_references"]
+    assert a.call("GET", old_job, status=409)["code"] == "authorization_changed"
+    assert m.ModelCall.objects.count() == calls + plan["planned_calls"]
     p = a.call("GET", "/projects")["items"][0]
     b = "/projects/" + p["id"] + "/branches/" + p["main_branch_id"]
     c = b + "/chapters/" + a.call("GET", b + "/chapters")["items"][0]["id"]
@@ -110,6 +184,7 @@ def exercise():
             "LULLOMI_HOSTS": "testserver",
             "LULLOMI_SECURE": "0",
             "LULLOMI_BACKUPS": str(base / "backups"),
+            "LULLOMI_PRIVATE_ENDPOINTS": MODEL_ENDPOINT,
         }
         try:
             for i in range(2):
@@ -123,7 +198,7 @@ def exercise():
                     folder = base / "backups" / key
                     assert (
                         command(*manage, "site_backup", "--verify", str(folder), env=env)
-                        == "verified files=1"
+                        == "verified files=2"
                     )
                     continue
 
@@ -159,7 +234,7 @@ def exercise():
                 assert not target.exists() or not any(target.iterdir())
                 dump.write_bytes(valid_dump)
                 manifest.write_bytes(valid_manifest)
-                assert restore() == "restored files=1"
+                assert restore() == "restored files=2"
                 refuse("files_not_empty")
                 files = env["LULLOMI_FILES"]
                 env["LULLOMI_FILES"] = str(base / "second-restore")
@@ -168,7 +243,7 @@ def exercise():
                 env["LULLOMI_FILES"] = files
                 command(python, "-m", "tests.recovery_smoke", "validate", env=env)
                 print(
-                    "PASS daily backup, pg_restore failure and retry, corrupt and nonempty database/directory refusal, restored attachment, login and save, suspended jobs, no model access"
+                    "PASS daily backup, pg_restore failure and retry, corrupt and nonempty database/directory refusal, restored attachments, login and save, paused whole-book cancellation and reconfirmation, old result stays revoked, chapter report readable, no automatic model access"
                 )
         finally:
             for db in databases:

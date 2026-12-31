@@ -10992,6 +10992,80 @@
         ]
       }
     },
+    "/api/v1/studies/{study_id}/runs/{run_id}/report/locations/{evidence_id}": {
+      "get": {
+        "operationId": "domains_studies_report_location",
+        "summary": "Report Location",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "evidence_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Evidence Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "generation",
+            "schema": {
+              "title": "Generation",
+              "type": "integer"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StudyReportLocation"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
     "/api/v1/studies/{study_id}/runs/{run_id}/report": {
       "get": {
         "operationId": "domains_studies_report",
@@ -12047,6 +12121,389 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/Control"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book": {
+      "get": {
+        "operationId": "whole_book_history",
+        "summary": "History",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "default": 0,
+              "title": "Cursor",
+              "type": "integer"
+            },
+            "required": false
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 50,
+              "title": "Limit",
+              "type": "integer"
+            },
+            "required": false
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WholeBookHistory"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "whole_book_start",
+        "summary": "Start",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-CSRFToken",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WholeBookJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WholeBookConfirmIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book/preview": {
+      "post": {
+        "operationId": "whole_book_preview",
+        "summary": "Preview",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-CSRFToken",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WholeBookPreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WholeBookPreviewIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book/{task_id}": {
+      "get": {
+        "operationId": "whole_book_detail",
+        "summary": "Detail",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            },
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WholeBookDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "DeviceAuth": []
+          }
+        ]
+      }
+    },
+    "/api/v1/studies/{study_id}/runs/{run_id}/whole-book/{task_id}/actions": {
+      "post": {
+        "operationId": "whole_book_action",
+        "summary": "Action",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "study_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Study Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Run Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "schema": {
+              "format": "uuid",
+              "title": "Task Id",
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "X-CSRFToken",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WholeBookJob"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "业务错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WholeBookActionIn"
               }
             }
           },
@@ -23042,6 +23499,30 @@
         "title": "StudyReconcile",
         "type": "object"
       },
+      "StudyReportLocation": {
+        "properties": {
+          "chapter_key": {
+            "format": "uuid",
+            "title": "Chapter Key",
+            "type": "string"
+          },
+          "dimension": {
+            "title": "Dimension",
+            "type": "string"
+          },
+          "position": {
+            "title": "Position",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "chapter_key",
+          "dimension",
+          "position"
+        ],
+        "title": "StudyReportLocation",
+        "type": "object"
+      },
       "Note": {
         "additionalProperties": false,
         "properties": {
@@ -23153,6 +23634,837 @@
           "expected_generation"
         ],
         "title": "Control",
+        "type": "object"
+      },
+      "WholeBookHistory": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/WholeBookJob"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "WholeBookHistory",
+        "type": "object"
+      },
+      "WholeBookJob": {
+        "properties": {
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "source_report_id": {
+            "format": "uuid",
+            "title": "Source Report Id",
+            "type": "string"
+          },
+          "source_generation": {
+            "title": "Source Generation",
+            "type": "integer"
+          },
+          "source_version": {
+            "title": "Source Version",
+            "type": "integer"
+          },
+          "source_version_id": {
+            "format": "uuid",
+            "title": "Source Version Id",
+            "type": "string"
+          },
+          "model_name": {
+            "title": "Model Name",
+            "type": "string"
+          },
+          "queue_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Reason"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "status",
+          "generation",
+          "version",
+          "source_report_id",
+          "source_generation",
+          "source_version",
+          "source_version_id",
+          "model_name",
+          "queue_reason",
+          "created_at"
+        ],
+        "title": "WholeBookJob",
+        "type": "object"
+      },
+      "WholeBookConfirmIn": {
+        "additionalProperties": false,
+        "properties": {
+          "preview_id": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Preview Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "preview_id"
+        ],
+        "title": "WholeBookConfirmIn",
+        "type": "object"
+      },
+      "WholeBookCoverage": {
+        "properties": {
+          "total_chapters": {
+            "title": "Total Chapters",
+            "type": "integer"
+          },
+          "covered_chapters": {
+            "title": "Covered Chapters",
+            "type": "integer"
+          },
+          "completed_parts": {
+            "title": "Completed Parts",
+            "type": "integer"
+          },
+          "gaps": {
+            "items": {
+              "$ref": "#/components/schemas/WholeBookGap"
+            },
+            "title": "Gaps",
+            "type": "array"
+          }
+        },
+        "required": [
+          "total_chapters",
+          "covered_chapters",
+          "completed_parts",
+          "gaps"
+        ],
+        "title": "WholeBookCoverage",
+        "type": "object"
+      },
+      "WholeBookGap": {
+        "properties": {
+          "chapter_key": {
+            "format": "uuid",
+            "title": "Chapter Key",
+            "type": "string"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "part_no": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Part No"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chapter_key",
+          "title",
+          "ordinal",
+          "part_no",
+          "status"
+        ],
+        "title": "WholeBookGap",
+        "type": "object"
+      },
+      "WholeBookPreview": {
+        "properties": {
+          "eligible": {
+            "title": "Eligible",
+            "type": "boolean"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "preview_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Preview Id"
+          },
+          "source_report_id": {
+            "format": "uuid",
+            "title": "Source Report Id",
+            "type": "string"
+          },
+          "source_generation": {
+            "title": "Source Generation",
+            "type": "integer"
+          },
+          "source_version": {
+            "title": "Source Version",
+            "type": "integer"
+          },
+          "source_version_id": {
+            "format": "uuid",
+            "title": "Source Version Id",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/WholeBookCoverage"
+          },
+          "dimensions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dimensions",
+            "type": "array"
+          },
+          "model_name": {
+            "title": "Model Name",
+            "type": "string"
+          },
+          "pricing": {
+            "$ref": "#/components/schemas/WholeBookPricing"
+          },
+          "service_host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Host"
+          },
+          "segment_count": {
+            "title": "Segment Count",
+            "type": "integer"
+          },
+          "planned_calls": {
+            "title": "Planned Calls",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "eligible",
+          "reason",
+          "preview_id",
+          "source_report_id",
+          "source_generation",
+          "source_version",
+          "source_version_id",
+          "version",
+          "coverage",
+          "dimensions",
+          "model_name",
+          "pricing",
+          "service_host",
+          "segment_count",
+          "planned_calls"
+        ],
+        "title": "WholeBookPreview",
+        "type": "object"
+      },
+      "WholeBookPricing": {
+        "properties": {
+          "basis": {
+            "enum": [
+              "unknown",
+              "configured"
+            ],
+            "title": "Basis",
+            "type": "string"
+          },
+          "input_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Price"
+          },
+          "output_price": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Output Price"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency"
+          }
+        },
+        "required": [
+          "basis",
+          "input_price",
+          "output_price",
+          "currency"
+        ],
+        "title": "WholeBookPricing",
+        "type": "object"
+      },
+      "WholeBookPreviewIn": {
+        "additionalProperties": false,
+        "properties": {
+          "source_generation": {
+            "minimum": 1,
+            "title": "Source Generation",
+            "type": "integer"
+          },
+          "model_profile_id": {
+            "format": "uuid",
+            "title": "Model Profile Id",
+            "type": "string"
+          },
+          "new_version": {
+            "default": false,
+            "title": "New Version",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "source_generation",
+          "model_profile_id"
+        ],
+        "title": "WholeBookPreviewIn",
+        "type": "object"
+      },
+      "WholeBookCall": {
+        "properties": {
+          "call_id": {
+            "format": "uuid",
+            "title": "Call Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "model_name": {
+            "title": "Model Name",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "call_id",
+          "status",
+          "model_name",
+          "created_at"
+        ],
+        "title": "WholeBookCall",
+        "type": "object"
+      },
+      "WholeBookCitation": {
+        "properties": {
+          "evidence_id": {
+            "format": "uuid",
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "finding_id": {
+            "format": "uuid",
+            "title": "Finding Id",
+            "type": "string"
+          },
+          "chapter_key": {
+            "format": "uuid",
+            "title": "Chapter Key",
+            "type": "string"
+          },
+          "ordinal": {
+            "title": "Ordinal",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "finding_id",
+          "chapter_key",
+          "ordinal",
+          "title"
+        ],
+        "title": "WholeBookCitation",
+        "type": "object"
+      },
+      "WholeBookClue": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "paired",
+              "open"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/WholeBookCitation"
+            },
+            "title": "References",
+            "type": "array"
+          }
+        },
+        "required": [
+          "description",
+          "status",
+          "references"
+        ],
+        "title": "WholeBookClue",
+        "type": "object"
+      },
+      "WholeBookConclusion": {
+        "properties": {
+          "dimension": {
+            "title": "Dimension",
+            "type": "string"
+          },
+          "change": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Change"
+          },
+          "method": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Method"
+          },
+          "insufficient": {
+            "title": "Insufficient",
+            "type": "boolean"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/WholeBookCitation"
+            },
+            "title": "References",
+            "type": "array"
+          }
+        },
+        "required": [
+          "dimension",
+          "change",
+          "method",
+          "insufficient",
+          "references"
+        ],
+        "title": "WholeBookConclusion",
+        "type": "object"
+      },
+      "WholeBookDetail": {
+        "properties": {
+          "task_id": {
+            "format": "uuid",
+            "title": "Task Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "integer"
+          },
+          "version": {
+            "title": "Version",
+            "type": "integer"
+          },
+          "source_report_id": {
+            "format": "uuid",
+            "title": "Source Report Id",
+            "type": "string"
+          },
+          "source_generation": {
+            "title": "Source Generation",
+            "type": "integer"
+          },
+          "source_version": {
+            "title": "Source Version",
+            "type": "integer"
+          },
+          "source_version_id": {
+            "format": "uuid",
+            "title": "Source Version Id",
+            "type": "string"
+          },
+          "model_name": {
+            "title": "Model Name",
+            "type": "string"
+          },
+          "queue_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Queue Reason"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/WholeBookCoverage"
+          },
+          "dimensions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dimensions",
+            "type": "array"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/WholeBookProgress"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WholeBookRecovery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "allowed_actions": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Actions",
+            "type": "array"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WholeBookReport"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "task_id",
+          "status",
+          "generation",
+          "version",
+          "source_report_id",
+          "source_generation",
+          "source_version",
+          "source_version_id",
+          "model_name",
+          "queue_reason",
+          "created_at",
+          "coverage",
+          "dimensions",
+          "progress",
+          "recovery",
+          "allowed_actions",
+          "report"
+        ],
+        "title": "WholeBookDetail",
+        "type": "object"
+      },
+      "WholeBookProgress": {
+        "properties": {
+          "phase": {
+            "enum": [
+              "preparing",
+              "segment",
+              "synthesis",
+              "completed"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "segments_completed": {
+            "title": "Segments Completed",
+            "type": "integer"
+          },
+          "segments_total": {
+            "title": "Segments Total",
+            "type": "integer"
+          },
+          "synthesis_completed": {
+            "title": "Synthesis Completed",
+            "type": "integer"
+          },
+          "planned_calls": {
+            "title": "Planned Calls",
+            "type": "integer"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          }
+        },
+        "required": [
+          "phase",
+          "segments_completed",
+          "segments_total",
+          "synthesis_completed",
+          "planned_calls",
+          "stage"
+        ],
+        "title": "WholeBookProgress",
+        "type": "object"
+      },
+      "WholeBookRecovery": {
+        "properties": {
+          "review_id": {
+            "title": "Review Id",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stage"
+          },
+          "service_host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Service Host"
+          },
+          "repeat_cost": {
+            "title": "Repeat Cost",
+            "type": "boolean"
+          },
+          "call": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WholeBookCall"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "review_id",
+          "stage",
+          "service_host",
+          "repeat_cost",
+          "call"
+        ],
+        "title": "WholeBookRecovery",
+        "type": "object"
+      },
+      "WholeBookReport": {
+        "properties": {
+          "overview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Overview"
+          },
+          "overview_references": {
+            "items": {
+              "$ref": "#/components/schemas/WholeBookCitation"
+            },
+            "title": "Overview References",
+            "type": "array"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/WholeBookConclusion"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "clues": {
+            "items": {
+              "$ref": "#/components/schemas/WholeBookClue"
+            },
+            "title": "Clues",
+            "type": "array"
+          }
+        },
+        "required": [
+          "overview",
+          "overview_references",
+          "findings",
+          "clues"
+        ],
+        "title": "WholeBookReport",
+        "type": "object"
+      },
+      "WholeBookActionIn": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_generation": {
+            "minimum": 1,
+            "title": "Expected Generation",
+            "type": "integer"
+          },
+          "action": {
+            "enum": [
+              "retry",
+              "cancel"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "review_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Id"
+          },
+          "confirmed_repeat_cost": {
+            "default": false,
+            "title": "Confirmed Repeat Cost",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "expected_generation",
+          "action"
+        ],
+        "title": "WholeBookActionIn",
         "type": "object"
       },
       "BatchReview": {

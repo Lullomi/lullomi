@@ -103,6 +103,7 @@ def permission(uid, project_id=None):
             "external_forbidden",
             "该作品尚未授权模型外发",
         )
+    return pref
 
 
 @api.post("/connections", response={201: dict})

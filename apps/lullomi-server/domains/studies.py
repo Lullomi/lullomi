@@ -13,9 +13,9 @@ from uuid import UUID, uuid4, uuid5
 from django.conf import settings
 from django.core import signing
 from django.db import connections
-from django.db.models import Count, JSONField, OuterRef, Subquery
-from django.db.models.functions import Cast
-from ninja import File, Status, UploadedFile
+from django.db.models import Count, IntegerField, JSONField, OuterRef, Subquery, Value
+from django.db.models.functions import Cast, Coalesce
+from ninja import File, Schema, Status, UploadedFile
 from pydantic import Field
 
 from common.db import (
@@ -448,6 +448,10 @@ def delete(request, study_id: UUID):
         )
         # 解除下载权限并清理本站报告副本。独立笔记及作者摘编保留。
         base = {"owner_id": uid, "study_id": study_id}
+        whole_book_tasks = active(m.Task, **base, input_refs__has_key="whole_book")
+        active(m.NodeRun, owner_id=uid, task_id__in=whole_book_tasks.values("id")).update(
+            output_ref=None
+        )
         active(m.StudyItem, **base).update(is_deleted=True, result_ref=None)
         for model in (m.StudyEvidence, m.StudyFinding, m.StudyReport):
             active(model, **base).update(is_deleted=True)
@@ -1000,6 +1004,58 @@ def reconcile(request, study_id: UUID, run_id: UUID, data: StudyReconcile):
         return replay(request, data.model_dump(), recover)
 
 
+def dimension_order(rows, base, dimension):
+    if dimension == "伏笔与回收":
+        totals = (
+            active(m.StudyEvidence, **base, finding_id=OuterRef("pk"))
+            .values("finding_id")
+            .annotate(n=Count("pk"))
+            .values("n")
+        )
+        return rows.annotate(
+            links=Coalesce(Subquery(totals, output_field=IntegerField()), Value(0))
+        ).order_by("-links", "created_at", "id")
+    return rows.order_by("created_at", "id")
+
+
+class StudyReportLocation(Schema):
+    chapter_key: UUID
+    dimension: str
+    position: int
+
+
+@api.get(R + "/report/locations/{evidence_id}", response=StudyReportLocation)
+def report_location(request, study_id: UUID, run_id: UUID, evidence_id: UUID, generation: int):
+    r = run(request.user.id, study_id, run_id)
+    base = {
+        "owner_id": r.owner_id,
+        "study_id": study_id,
+        "run_id": r.id,
+        "version_id": r.version_id,
+    }
+    rep = one(m.StudyReport, **base, generation=generation)
+    evidence = one(m.StudyEvidence, **base, pk=evidence_id, item_status="completed")
+    finding = one(m.StudyFinding, **base, report_id=rep.id, pk=evidence.finding_id)
+    links = active(m.StudyEvidence, **base, chapter_key=evidence.chapter_key)
+    rows = active(
+        m.StudyFinding,
+        **base,
+        report_id=rep.id,
+        dimension=finding.dimension,
+        pk__in=links.values("finding_id"),
+    )
+    for position, pk in enumerate(
+        dimension_order(rows, base, finding.dimension).values_list("pk", flat=True).iterator()
+    ):
+        if pk == finding.id:
+            return {
+                "chapter_key": evidence.chapter_key,
+                "dimension": finding.dimension,
+                "position": position,
+            }
+    raise Problem(404, "not_found")
+
+
 @api.get(R + "/report")
 def report(
     request,
@@ -1046,9 +1102,6 @@ def report(
         findings = findings.filter(id__in=links.values("finding_id"))
     extra = {}
     if overview or dimension is not None:
-        from django.db.models import IntegerField, Value
-        from django.db.models.functions import Coalesce
-
         require(
             0 <= cursor
             and 1 <= limit <= 100
@@ -1060,18 +1113,7 @@ def report(
         extra["dimension_counts"] = counts
 
         def selected(name):
-            rows = findings.filter(dimension=name)
-            if name == "伏笔与回收":
-                totals = (
-                    active(m.StudyEvidence, **base, finding_id=OuterRef("pk"))
-                    .values("finding_id")
-                    .annotate(n=Count("pk"))
-                    .values("n")
-                )
-                return rows.annotate(
-                    links=Coalesce(Subquery(totals, output_field=IntegerField()), Value(0))
-                ).order_by("-links", "created_at", "id")
-            return rows.order_by("created_at", "id")
+            return dimension_order(findings.filter(dimension=name), base, name)
 
         if overview:
             # 每个维度只取第一条，普通维度由同一次查询分组。
@@ -1457,7 +1499,7 @@ def report_observations(parts):
                     [first[3], last[3]],
                 )
             )
-    return observations
+    return observations, sorted(clues)
 
 
 def snapshot(task):
@@ -1482,7 +1524,9 @@ def snapshot(task):
     missing = {g["chapter_key"] for g in gaps}
     coverage = [k for k in task.input_refs["keys"] if k not in missing]
     stats = {}
-    observations = report_observations(measured_parts(chapter_parts(r, task.input_refs), stats))
+    observations, clue_terms = report_observations(
+        measured_parts(chapter_parts(r, task.input_refs), stats)
+    )
     report = add(
         m.StudyReport,
         **base,
@@ -1492,6 +1536,7 @@ def snapshot(task):
             "completed_parts": count,
             "gaps": gaps,
             "statistics": stats,
+            "clue_terms": clue_terms,
         },
         summary=f"已分析 {count}/{count + len(gaps)} 个分片，完整覆盖 {len(coverage)} 章",
     )

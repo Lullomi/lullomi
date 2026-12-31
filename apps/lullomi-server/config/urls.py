@@ -39,6 +39,7 @@ for module in [
     "story",
     "edit",
     "studies",
+    "whole_book",
     "memory",
     "ops",
     "trash",

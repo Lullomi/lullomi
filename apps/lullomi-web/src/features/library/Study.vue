@@ -529,7 +529,9 @@ function remove() {
           :entry="current"
           :detail="detail"
           :base="base"
+          :models="models"
           @updated="runs = $event"
+          @new-source="begin"
       /></template>
       <template v-else>
         <header class="row between wrap">

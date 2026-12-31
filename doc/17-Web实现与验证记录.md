@@ -2,6 +2,16 @@
 
 [运行说明](../apps/lullomi-web/README.md) · [后端交接](./16-后端接口交接.md) · [第二版原型](./UI原型/第二版/README.md) · [142 张图与验收对照](./18-Web原型与验收对照.md) · [验收用例](./11-测试与验收.md) · [部署](../deploy/README.md)
 
+## 2026-12-31 拆书全书分析（SD-27、SD-05、SD-23）
+
+Web 第 4 批，W2-07，U07、U12、U16～U18、A10。[全书分析页](../apps/lullomi-web/src/features/library/WholeBook.vue)接入覆盖预览、价格提示、版本、进度和调用核对。[拆书阅读页](../apps/lullomi-web/src/features/library/StudyRun.vue)在两个报告视图间切换，出处可定位到来源逐章代次的结论和引文，刷新后仍保持定位。
+
+Node 24.22.3 下类型检查、生产构建及 48 项 Vitest 通过。独立 API 同源托管生产构建，配合隔离 PostgreSQL、Worker 和回环模型运行 [Chrome 定向用例](../apps/lullomi-web/e2e/model.spec.ts)，4 项通过。两卷合成稿验证打开、刷新与预览零额外调用，双击确认后仅创建一次任务，综合失联后需确认费用才能恢复。跨卷出处跳到引文后仍可摘编。其他用例回归选章、旧报告、跨章对读与导出。未运行全站浏览器套件，未验证其他浏览器、移动实机、真实模型或生产部署。见[命令、限制与回退](../specs/changes/study-whole-book-analysis/spec.md#验证限制与回退)。
+
+**审核修订复测**　类型检查、生产构建和 48 项 Vitest 再次通过。重启隔离 API 和 Worker 后 Chrome 定向 4 项通过。模拟服务收到的全书请求排除了合成稿两端短引及逐章结论中复述的线索短语。分别延迟出处定位和逐章报告响应，验证切换历史运行后，新页 URL、引文定位和未保存摘编保持原样。浏览器范围仍为 Chrome 定向用例。顶栏归属、零证据零任务及暂停后取消和重新确认由后端专项和恢复烟测验证。见[审核修订验证](../specs/changes/study-whole-book-analysis/spec.md#2026-12-31-审核修订验证)。
+
+**第三轮审核修订**　旧资料包的引文可能已被截短时，全书预览提示仍可阅读逐章报告，需新建逐章分析后才能生成全书结果。共享接口类型未改变。Node 24.22.3 下 48 项 Vitest、Vue 类型检查和生产构建通过，接口类型重新生成后与快照一致。本轮未重跑浏览器 E2E，先前 4 项 Chrome 结果保留在各自记录中。无需执行 SQL。见[本轮命令、限制与回退](../specs/changes/study-whole-book-analysis/spec.md#2026-12-31-第三轮审核修订验证)。
+
 ## 2026-12-31 新书策划方向点选（SD-19、U02）
 
 Node 24.22.3 类型检查和生产构建通过。同源 Chrome、隔离 PostgreSQL、独立 API 与 Worker、回环模型下，[策划点选与组合用例](../apps/lullomi-web/e2e/model.spec.ts) 2 项通过。点击「旧信」后核对模型请求，问题带有所选标题与正文，两项未选正文均未发送。页面实现保持不变，未跑全站浏览器回归或移动实机。见[复测命令与边界](../specs/changes/planning-reply-format/spec.md#2026-12-31-审核修订验证)。

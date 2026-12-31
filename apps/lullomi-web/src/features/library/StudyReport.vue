@@ -139,6 +139,9 @@ const offsets = ref(new Map<string, number>())
 const evidence = computed({
   get: () =>
     offsets.value.get(current.value?.id) ??
+    (route.query.evidence && current.value?.evidence_ids.includes(String(route.query.evidence))
+      ? current.value.evidence_ids.indexOf(String(route.query.evidence))
+      : undefined) ??
     Math.max(0, current.value?.evidence_chapters.indexOf(props.chapter) ?? 0),
   set: (n: number) => offsets.value.set(current.value.id, n),
 })
@@ -277,6 +280,7 @@ onMounted(() => {
   const name = String(route.query.dimension || '')
   if (name && groups.value.has(name)) {
     dimension.value = name
+    title.value = name
     positions.value.set(name, Math.max(0, Number(route.query.position || 0)))
   }
   if (restoreDraft()) editing.value = true
@@ -307,6 +311,7 @@ function select(name: string, position?: number) {
       ...route.query,
       dimension: name || undefined,
       position: name ? String(position ?? positions.value.get(name) ?? 0) : undefined,
+      evidence: undefined,
     },
   })
   error.value = ''
